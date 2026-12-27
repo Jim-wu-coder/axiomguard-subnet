@@ -1,0 +1,30 @@
+# Wallet & secret hard blocks (never commit Bittensor keys or mnemonics)
+*wallet*
+*coldkey*
+*hotkey*
+*.mnemonic
+*.seed
+.env
+.env.*
+*.key
+*.pem
+*keyfile*
+.bt_wallets_do_not_commit/
+
+# Python & virtualenvs
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Node & OS artifacts
+node_modules/
+.DS_Store
+*.log

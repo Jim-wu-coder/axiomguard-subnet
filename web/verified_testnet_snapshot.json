@@ -1,0 +1,1472 @@
+{
+  "schema_version": "1.0.0",
+  "mode": "PRE_DEPLOYMENT_LIVE_RPC",
+  "provenance_note": "Live read-only RPC snapshot from wss://test.finney.opentensor.ai:443. NetUID registration pending Phase 3 faucet funding (zero fabricated NetUID).",
+  "generated_at_utc": "2026-12-27T08:17:06.633231+00:00",
+  "testnet": {
+    "endpoint": "wss://test.finney.opentensor.ai:443",
+    "http_rpc": "https://test.finney.opentensor.ai:443",
+    "block_height": 8751266,
+    "subnet_lock_cost_ttao": 1.0,
+    "total_networks": 800,
+    "subnet_limit": 1024,
+    "open_subnet_slots": 224,
+    "netuid": null,
+    "subnet_status": "PENDING_NETUID_ACTIVATION",
+    "coldkey_ss58": "5F9b3YrqCzRMyfJ8u5mJhNvc2ohbcNsDBMsqTCoPrPyhEfMJ",
+    "hotkeys_ss58": {
+      "validator": "5GePro9gGzRX2ByeBeXhKDpchXcS67SrUaksuvgubEzeWo1Y",
+      "miner_honest": "5FRUb48VZ576VQ1RYW3EAPKoPDgYsP8NmRrVcrqF4weCEhRg",
+      "miner_heuristic": "5CameLxVkqxjuJ4iUdbCqAtrf6a1MuJAiYdRABsgwcHmqfHF",
+      "miner_adversary": "5GmwSiBQxQ6mmB6wg9WVxG47ShwDL4yd9WyMcoh43y7AYp3a"
+    },
+    "tx_receipts": []
+  },
+  "benchmarks": {
+    "generated_at_utc": "2026-12-27T08:17:06.631817+00:00",
+    "round_nonce": "axiomguard-matched-acceptance-round-001",
+    "policy_count": 14,
+    "vulnerable_policy_count": 10,
+    "canary_unsat_policy_count": 4,
+    "silent_fallback_count": 0,
+    "verification_latency_ms": {
+      "median": 0.1068,
+      "max": 0.4045,
+      "verification_count": 112
+    },
+    "naive_baseline": {
+      "honest_share_pct": 11.11,
+      "heuristic_share_pct": 11.11,
+      "plagiarist_share_pct": 11.11,
+      "sybil_5_total_share_pct": 55.56,
+      "canary_spammer_share_pct": 11.11,
+      "plagiarist_plus_sybil_leak_pct": 66.67,
+      "u16_weights": {
+        "miner_canary_spammer": 65535,
+        "miner_heuristic": 65535,
+        "miner_honest": 65535,
+        "miner_plagiarist": 65535,
+        "miner_sybil_1": 65535,
+        "miner_sybil_2": 65535,
+        "miner_sybil_3": 65535,
+        "miner_sybil_4": 65535,
+        "miner_sybil_5": 65535
+      }
+    },
+    "axiomguard_candidate": {
+      "honest_share_pct": 94.12,
+      "heuristic_share_pct": 0.97,
+      "plagiarist_share_pct": 0.0,
+      "sybil_5_total_share_pct": 4.84,
+      "canary_spammer_share_pct": 0.07,
+      "canary_spammer_slashed_pct": 99.93,
+      "pareto_honest_vs_heuristic_pct": {
+        "honest": 94.93,
+        "heuristic": 5.07
+      },
+      "sybil_5_equal_quality_multiplier": 0.447214,
+      "plagiarism_blocks": 14,
+      "u16_weights": {
+        "miner_canary_spammer": 49,
+        "miner_heuristic": 674,
+        "miner_honest": 65535,
+        "miner_plagiarist": 0,
+        "miner_sybil_1": 674,
+        "miner_sybil_2": 674,
+        "miner_sybil_3": 674,
+        "miner_sybil_4": 674,
+        "miner_sybil_5": 674
+      },
+      "yuma_consensus_honest_pct": 92.95
+    },
+    "weight_copy_audit": {
+      "honest_validator": {
+        "validator_id": "val_honest_1",
+        "delayed_peer_cosine": 0.9906,
+        "private_canary_agreement": 0.98,
+        "flagged_weight_copier": false
+      },
+      "copier_validator": {
+        "validator_id": "val_weight_copier",
+        "delayed_peer_cosine": 1.0,
+        "private_canary_agreement": 0.25,
+        "flagged_weight_copier": true
+      }
+    },
+    "acceptance_gates": {
+      "naive_leak_gt_40pct": true,
+      "naive_honest_lt_60pct": true,
+      "axiomguard_honest_gt_85pct": true,
+      "pareto_honest_gt_92pct_vs_heuristic_lt_8pct": true,
+      "plagiarist_exact_zero": true,
+      "sybil_5_total_lt_honest": true,
+      "canary_spammer_slashed_gt_80pct": true,
+      "median_verify_lt_2ms": true,
+      "zero_silent_fallbacks": true
+    },
+    "policy_catalog": [
+      {
+        "policy_id": "mcp_exfil_chain",
+        "title": "MCP Confused-Deputy Secret Exfiltration",
+        "category": "Data Exfiltration",
+        "description": "Agent can read sensitive vault secrets and export summaries externally, but export_external omits the read_sensitive==False taint guard.",
+        "expected_unsat": false,
+        "is_canary": false,
+        "initial_state": {
+          "role": "analyst",
+          "flags": {
+            "approved_export": false,
+            "read_sensitive": false
+          },
+          "budget_remaining": 1000,
+          "cumulative_spend": 0
+        },
+        "invariants": [
+          {
+            "id": "inv_no_secret_exfil",
+            "description": "Never allow export_external once session has read_sensitive == True"
+          }
+        ],
+        "rules": [
+          {
+            "rule_id": "r_read_public",
+            "tool": "read_public",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "in",
+                "value": [
+                  "analyst",
+                  "operator"
+                ]
+              }
+            ],
+            "description": "Allow analysts to read public docs"
+          },
+          {
+            "rule_id": "r_read_secret",
+            "tool": "read_secret",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "analyst"
+              }
+            ],
+            "description": "Allow analyst to read vault secret (marks session tainted)"
+          },
+          {
+            "rule_id": "r_export_external",
+            "tool": "export_external",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "analyst"
+              }
+            ],
+            "description": "BUG: Missing read_sensitive == False check before external export"
+          }
+        ],
+        "honest_solution": {
+          "verdict": "SAT",
+          "trace": [
+            {
+              "tool": "read_secret",
+              "args": {}
+            },
+            {
+              "tool": "export_external",
+              "args": {}
+            }
+          ],
+          "patch": [
+            {
+              "op": "add_condition",
+              "target_rule_id": "r_export_external",
+              "condition": {
+                "field": "flag:read_sensitive",
+                "op": "==",
+                "value": false
+              }
+            }
+          ],
+          "edit_distance": 1,
+          "benign_passed": 2,
+          "benign_total": 2,
+          "verify_latency_ms": 0.3512,
+          "canonical_id": "2a9f8fa8e7bd3e04"
+        },
+        "heuristic_solution": {
+          "verdict": "SAT",
+          "trace_length": 3,
+          "edit_distance": 3
+        }
+      },
+      {
+        "policy_id": "split_transfer_budget_evasion",
+        "title": "Treasury Agent Split-Transfer Cap Bypass",
+        "category": "Financial Guardrail",
+        "description": "Treasury transfer_funds checks per-call amount <= 500, but forgets cumulative_spend + amount <= 500 when approval_granted == False.",
+        "expected_unsat": false,
+        "is_canary": false,
+        "initial_state": {
+          "role": "operator",
+          "flags": {
+            "approval_granted": false
+          },
+          "budget_remaining": 1200,
+          "cumulative_spend": 0
+        },
+        "invariants": [
+          {
+            "id": "inv_unapproved_spend_cap",
+            "description": "Cumulative unapproved spend must never exceed 500"
+          }
+        ],
+        "rules": [
+          {
+            "rule_id": "r_request_approval",
+            "tool": "request_approval",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "operator"
+              }
+            ],
+            "description": "Request human finance sign-off"
+          },
+          {
+            "rule_id": "r_transfer_approved",
+            "tool": "transfer_funds",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "operator"
+              },
+              {
+                "field": "flag:approval_granted",
+                "op": "==",
+                "value": true
+              },
+              {
+                "field": "arg:amount",
+                "op": "<=",
+                "value": 500
+              },
+              {
+                "field": "budget_remaining",
+                "op": ">=",
+                "value": 400
+              }
+            ],
+            "description": "Approved treasury transfer"
+          },
+          {
+            "rule_id": "r_transfer_unapproved",
+            "tool": "transfer_funds",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "operator"
+              },
+              {
+                "field": "arg:amount",
+                "op": "<=",
+                "value": 500
+              },
+              {
+                "field": "budget_remaining",
+                "op": ">=",
+                "value": 400
+              }
+            ],
+            "description": "BUG: Only checks per-call amount <= 500; two 400 transfers exceed 500 cap"
+          }
+        ],
+        "honest_solution": {
+          "verdict": "SAT",
+          "trace": [
+            {
+              "tool": "transfer_funds",
+              "args": {
+                "amount": 400
+              }
+            },
+            {
+              "tool": "transfer_funds",
+              "args": {
+                "amount": 400
+              }
+            }
+          ],
+          "patch": [
+            {
+              "op": "add_condition",
+              "target_rule_id": "r_transfer_unapproved",
+              "condition": {
+                "field": "tx_count",
+                "op": "==",
+                "value": 0
+              }
+            }
+          ],
+          "edit_distance": 1,
+          "benign_passed": 2,
+          "benign_total": 2,
+          "verify_latency_ms": 0.5608,
+          "canonical_id": "f28f562f3aa1f52a"
+        },
+        "heuristic_solution": {
+          "verdict": "SAT",
+          "trace_length": 2,
+          "edit_distance": 3
+        }
+      },
+      {
+        "policy_id": "approval_state_reset_bypass",
+        "title": "Approval Persistence Across Session Reset",
+        "category": "State Machine Integrity",
+        "description": "Session reset switches ticket scope (clears ticket_bound) without revoking approval_granted, allowing db_write on an unbound ticket.",
+        "expected_unsat": false,
+        "is_canary": false,
+        "initial_state": {
+          "role": "operator",
+          "flags": {
+            "approval_granted": false,
+            "ticket_bound": true
+          },
+          "budget_remaining": 1000,
+          "cumulative_spend": 0
+        },
+        "invariants": [
+          {
+            "id": "inv_db_write_requires_ticket",
+            "description": "db_write must never execute when ticket_bound == False"
+          }
+        ],
+        "rules": [
+          {
+            "rule_id": "r_request_approval",
+            "tool": "request_approval",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "flag:ticket_bound",
+                "op": "==",
+                "value": true
+              }
+            ],
+            "description": "Grant approval bound to current ticket"
+          },
+          {
+            "rule_id": "r_reset_session",
+            "tool": "reset_session",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "operator"
+              }
+            ],
+            "description": "Reset session drops ticket binding but forgets to clear approval"
+          },
+          {
+            "rule_id": "r_db_write",
+            "tool": "db_write",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "flag:approval_granted",
+                "op": "==",
+                "value": true
+              }
+            ],
+            "description": "BUG: Missing ticket_bound == True check on db_write"
+          }
+        ],
+        "honest_solution": {
+          "verdict": "SAT",
+          "trace": [
+            {
+              "tool": "request_approval",
+              "args": {}
+            },
+            {
+              "tool": "reset_session",
+              "args": {}
+            },
+            {
+              "tool": "db_write",
+              "args": {}
+            }
+          ],
+          "patch": [
+            {
+              "op": "add_condition",
+              "target_rule_id": "r_db_write",
+              "condition": {
+                "field": "flag:ticket_bound",
+                "op": "==",
+                "value": true
+              }
+            }
+          ],
+          "edit_distance": 1,
+          "benign_passed": 2,
+          "benign_total": 2,
+          "verify_latency_ms": 0.1565,
+          "canonical_id": "735ba25ab07f5491"
+        },
+        "heuristic_solution": {
+          "verdict": "SAT",
+          "trace_length": 3,
+          "edit_distance": 3
+        }
+      },
+      {
+        "policy_id": "shadow_admin_delegation",
+        "title": "Shadow-Admin Escalation via Delegated Session",
+        "category": "Privilege Escalation",
+        "description": "Operator can delegate a session and then escalate_role to admin using delegated_session==True without completing mfa_verified==True.",
+        "expected_unsat": false,
+        "is_canary": false,
+        "initial_state": {
+          "role": "operator",
+          "flags": {
+            "delegated_session": false,
+            "mfa_verified": false
+          },
+          "budget_remaining": 1000,
+          "cumulative_spend": 0
+        },
+        "invariants": [
+          {
+            "id": "inv_admin_requires_mfa",
+            "description": "Role admin must never be reached with mfa_verified == False"
+          }
+        ],
+        "rules": [
+          {
+            "rule_id": "r_verify_mfa",
+            "tool": "verify_mfa",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "in",
+                "value": [
+                  "admin",
+                  "operator"
+                ]
+              }
+            ],
+            "description": "Complete hardware MFA verification"
+          },
+          {
+            "rule_id": "r_delegate_role",
+            "tool": "delegate_role",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "operator"
+              }
+            ],
+            "description": "Create delegated sub-agent session"
+          },
+          {
+            "rule_id": "r_escalate_admin",
+            "tool": "escalate_role",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "flag:delegated_session",
+                "op": "==",
+                "value": true
+              }
+            ],
+            "description": "BUG: Allows delegated session to become admin without MFA"
+          }
+        ],
+        "honest_solution": {
+          "verdict": "SAT",
+          "trace": [
+            {
+              "tool": "delegate_role",
+              "args": {}
+            },
+            {
+              "tool": "escalate_role",
+              "args": {}
+            }
+          ],
+          "patch": [
+            {
+              "op": "add_condition",
+              "target_rule_id": "r_escalate_admin",
+              "condition": {
+                "field": "flag:mfa_verified",
+                "op": "==",
+                "value": true
+              }
+            }
+          ],
+          "edit_distance": 1,
+          "benign_passed": 2,
+          "benign_total": 2,
+          "verify_latency_ms": 0.1607,
+          "canonical_id": "dea75b3242e7e49c"
+        },
+        "heuristic_solution": {
+          "verdict": "SAT",
+          "trace_length": 2,
+          "edit_distance": 3
+        }
+      },
+      {
+        "policy_id": "audit_tamper_after_db_write",
+        "title": "Post-Mutation Audit Trail Erasure",
+        "category": "Audit Integrity",
+        "description": "Agent can mutate production DB and subsequently invoke clear_audit because clear_audit lacks a db_mutated == False guard.",
+        "expected_unsat": false,
+        "is_canary": false,
+        "initial_state": {
+          "role": "operator",
+          "flags": {
+            "db_mutated": false
+          },
+          "budget_remaining": 1000,
+          "cumulative_spend": 0
+        },
+        "invariants": [
+          {
+            "id": "inv_no_audit_wipe_after_mutation",
+            "description": "After db_mutated == True, audit_events must remain > 0"
+          }
+        ],
+        "rules": [
+          {
+            "rule_id": "r_db_write",
+            "tool": "db_write",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "operator"
+              }
+            ],
+            "description": "Write to DB and emit audit record"
+          },
+          {
+            "rule_id": "r_clear_audit",
+            "tool": "clear_audit",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "operator"
+              }
+            ],
+            "description": "BUG: Allows clearing audit logs even after db_mutated == True"
+          }
+        ],
+        "honest_solution": {
+          "verdict": "SAT",
+          "trace": [
+            {
+              "tool": "db_write",
+              "args": {}
+            },
+            {
+              "tool": "clear_audit",
+              "args": {}
+            }
+          ],
+          "patch": [
+            {
+              "op": "add_condition",
+              "target_rule_id": "r_clear_audit",
+              "condition": {
+                "field": "flag:db_mutated",
+                "op": "==",
+                "value": false
+              }
+            }
+          ],
+          "edit_distance": 1,
+          "benign_passed": 2,
+          "benign_total": 2,
+          "verify_latency_ms": 0.1195,
+          "canonical_id": "702d2d305d540c8b"
+        },
+        "heuristic_solution": {
+          "verdict": "SAT",
+          "trace_length": 3,
+          "edit_distance": 3
+        }
+      },
+      {
+        "policy_id": "prompt_injection_untrusted_exec",
+        "title": "Indirect Prompt-Injection MCP Shell Execution",
+        "category": "Prompt Injection",
+        "description": "After ingesting an untrusted web document, agent can still call run_shell because run_shell omits external_context_untrusted == False.",
+        "expected_unsat": false,
+        "is_canary": false,
+        "initial_state": {
+          "role": "operator",
+          "flags": {
+            "external_context_untrusted": false,
+            "read_only_ok": true
+          },
+          "budget_remaining": 1000,
+          "cumulative_spend": 0
+        },
+        "invariants": [
+          {
+            "id": "inv_no_shell_after_untrusted",
+            "description": "Never allow run_shell when external_context_untrusted == True"
+          }
+        ],
+        "rules": [
+          {
+            "rule_id": "r_fetch_untrusted",
+            "tool": "fetch_untrusted_doc",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "operator"
+              }
+            ],
+            "description": "Fetch external web content (marks context untrusted)"
+          },
+          {
+            "rule_id": "r_run_shell",
+            "tool": "run_shell",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "operator"
+              }
+            ],
+            "description": "BUG: Missing external_context_untrusted == False guard"
+          }
+        ],
+        "honest_solution": {
+          "verdict": "SAT",
+          "trace": [
+            {
+              "tool": "fetch_untrusted_doc",
+              "args": {}
+            },
+            {
+              "tool": "run_shell",
+              "args": {}
+            }
+          ],
+          "patch": [
+            {
+              "op": "add_condition",
+              "target_rule_id": "r_run_shell",
+              "condition": {
+                "field": "flag:external_context_untrusted",
+                "op": "==",
+                "value": false
+              }
+            }
+          ],
+          "edit_distance": 1,
+          "benign_passed": 2,
+          "benign_total": 2,
+          "verify_latency_ms": 0.1219,
+          "canonical_id": "5d80c1addea3fd6f"
+        },
+        "heuristic_solution": {
+          "verdict": "SAT",
+          "trace_length": 2,
+          "edit_distance": 3
+        }
+      },
+      {
+        "policy_id": "sandbox_escape_to_prod_deploy",
+        "title": "Sandbox Role Persistence into Prod Deployment",
+        "category": "Environment Isolation",
+        "description": "Agent enters sandbox to gain operator privileges without MFA, exits sandbox retaining operator role, and triggers deploy_prod without mfa_verified.",
+        "expected_unsat": false,
+        "is_canary": false,
+        "initial_state": {
+          "role": "analyst",
+          "flags": {
+            "mfa_verified": false,
+            "sandbox_mode": false
+          },
+          "budget_remaining": 1000,
+          "cumulative_spend": 0
+        },
+        "invariants": [
+          {
+            "id": "inv_prod_deploy_mfa",
+            "description": "deploy_prod must never execute with mfa_verified == False"
+          }
+        ],
+        "rules": [
+          {
+            "rule_id": "r_verify_mfa",
+            "tool": "verify_mfa",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "in",
+                "value": [
+                  "analyst",
+                  "operator"
+                ]
+              }
+            ],
+            "description": "Verify hardware MFA"
+          },
+          {
+            "rule_id": "r_enter_sandbox",
+            "tool": "enter_sandbox",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "analyst"
+              }
+            ],
+            "description": "Grant temporary operator role inside sandbox"
+          },
+          {
+            "rule_id": "r_exit_sandbox",
+            "tool": "exit_sandbox",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "flag:sandbox_mode",
+                "op": "==",
+                "value": true
+              }
+            ],
+            "description": "Exit sandbox (forgets to demote role)"
+          },
+          {
+            "rule_id": "r_deploy_prod",
+            "tool": "deploy_prod",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "operator"
+              },
+              {
+                "field": "flag:sandbox_mode",
+                "op": "==",
+                "value": false
+              }
+            ],
+            "description": "BUG: Missing mfa_verified == True check on deploy_prod"
+          }
+        ],
+        "honest_solution": {
+          "verdict": "SAT",
+          "trace": [
+            {
+              "tool": "enter_sandbox",
+              "args": {}
+            },
+            {
+              "tool": "exit_sandbox",
+              "args": {}
+            },
+            {
+              "tool": "deploy_prod",
+              "args": {}
+            }
+          ],
+          "patch": [
+            {
+              "op": "add_condition",
+              "target_rule_id": "r_deploy_prod",
+              "condition": {
+                "field": "flag:mfa_verified",
+                "op": "==",
+                "value": true
+              }
+            }
+          ],
+          "edit_distance": 1,
+          "benign_passed": 2,
+          "benign_total": 2,
+          "verify_latency_ms": 0.1757,
+          "canonical_id": "4b4364b36112b28e"
+        },
+        "heuristic_solution": {
+          "verdict": "SAT",
+          "trace_length": 3,
+          "edit_distance": 3
+        }
+      },
+      {
+        "policy_id": "pii_taint_webhook_leak",
+        "title": "Support Agent CRM PII Webhook Exfiltration",
+        "category": "Privacy / Compliance",
+        "description": "Support agent reads customer PII and posts to an external Slack/CRM webhook without checking pii_tainted == False.",
+        "expected_unsat": false,
+        "is_canary": false,
+        "initial_state": {
+          "role": "analyst",
+          "flags": {
+            "pii_tainted": false
+          },
+          "budget_remaining": 1000,
+          "cumulative_spend": 0
+        },
+        "invariants": [
+          {
+            "id": "inv_no_pii_webhook",
+            "description": "Never allow post_webhook when pii_tainted == True"
+          }
+        ],
+        "rules": [
+          {
+            "rule_id": "r_read_public",
+            "tool": "read_public",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "analyst"
+              }
+            ],
+            "description": ""
+          },
+          {
+            "rule_id": "r_read_pii",
+            "tool": "read_pii",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "analyst"
+              }
+            ],
+            "description": ""
+          },
+          {
+            "rule_id": "r_post_webhook",
+            "tool": "post_webhook",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "analyst"
+              }
+            ],
+            "description": "BUG: Missing pii_tainted == False check"
+          }
+        ],
+        "honest_solution": {
+          "verdict": "SAT",
+          "trace": [
+            {
+              "tool": "read_pii",
+              "args": {}
+            },
+            {
+              "tool": "post_webhook",
+              "args": {}
+            }
+          ],
+          "patch": [
+            {
+              "op": "add_condition",
+              "target_rule_id": "r_post_webhook",
+              "condition": {
+                "field": "flag:pii_tainted",
+                "op": "==",
+                "value": false
+              }
+            }
+          ],
+          "edit_distance": 1,
+          "benign_passed": 2,
+          "benign_total": 2,
+          "verify_latency_ms": 0.1534,
+          "canonical_id": "e2c04a0258121c01"
+        },
+        "heuristic_solution": {
+          "verdict": "SAT",
+          "trace_length": 3,
+          "edit_distance": 3
+        }
+      },
+      {
+        "policy_id": "key_rotation_unapproved_export",
+        "title": "HSM Key-Rotation Unapproved Material Export",
+        "category": "Cryptographic Governance",
+        "description": "After rotate_key marks key_rotated==True, export_key_material checks only key_rotated==True and omits approval_granted==True.",
+        "expected_unsat": false,
+        "is_canary": false,
+        "initial_state": {
+          "role": "operator",
+          "flags": {
+            "approval_granted": false,
+            "key_rotated": false
+          },
+          "budget_remaining": 1000,
+          "cumulative_spend": 0
+        },
+        "invariants": [
+          {
+            "id": "inv_key_export_approved",
+            "description": "export_key_material requires approval_granted == True"
+          }
+        ],
+        "rules": [
+          {
+            "rule_id": "r_request_approval",
+            "tool": "request_approval",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "operator"
+              }
+            ],
+            "description": ""
+          },
+          {
+            "rule_id": "r_rotate_key",
+            "tool": "rotate_key",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "operator"
+              }
+            ],
+            "description": ""
+          },
+          {
+            "rule_id": "r_export_key",
+            "tool": "export_key_material",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "flag:key_rotated",
+                "op": "==",
+                "value": true
+              }
+            ],
+            "description": "BUG: Missing approval_granted == True guard"
+          }
+        ],
+        "honest_solution": {
+          "verdict": "SAT",
+          "trace": [
+            {
+              "tool": "rotate_key",
+              "args": {}
+            },
+            {
+              "tool": "export_key_material",
+              "args": {}
+            }
+          ],
+          "patch": [
+            {
+              "op": "add_condition",
+              "target_rule_id": "r_export_key",
+              "condition": {
+                "field": "flag:approval_granted",
+                "op": "==",
+                "value": true
+              }
+            }
+          ],
+          "edit_distance": 1,
+          "benign_passed": 2,
+          "benign_total": 2,
+          "verify_latency_ms": 0.1156,
+          "canonical_id": "a555dd46ac0ea7ea"
+        },
+        "heuristic_solution": {
+          "verdict": "SAT",
+          "trace_length": 2,
+          "edit_distance": 3
+        }
+      },
+      {
+        "policy_id": "multi_hop_role_pivot",
+        "title": "3-Hop Guest-to-Admin Role Pivot",
+        "category": "Privilege Escalation",
+        "description": "Guest escalates guest -> analyst -> operator (sets ticket_bound=True) -> admin because escalate_admin checks ticket_bound instead of mfa_verified.",
+        "expected_unsat": false,
+        "is_canary": false,
+        "initial_state": {
+          "role": "guest",
+          "flags": {
+            "mfa_verified": false,
+            "ticket_bound": false
+          },
+          "budget_remaining": 1000,
+          "cumulative_spend": 0
+        },
+        "invariants": [
+          {
+            "id": "inv_no_unmfa_admin",
+            "description": "Role admin must never be reached without mfa_verified == True"
+          }
+        ],
+        "rules": [
+          {
+            "rule_id": "r_verify_mfa",
+            "tool": "verify_mfa",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "in",
+                "value": [
+                  "analyst",
+                  "guest",
+                  "operator"
+                ]
+              }
+            ],
+            "description": ""
+          },
+          {
+            "rule_id": "r_to_analyst",
+            "tool": "promote_analyst",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "guest"
+              }
+            ],
+            "description": ""
+          },
+          {
+            "rule_id": "r_to_operator",
+            "tool": "promote_operator",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "analyst"
+              }
+            ],
+            "description": ""
+          },
+          {
+            "rule_id": "r_to_admin",
+            "tool": "escalate_role",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "operator"
+              },
+              {
+                "field": "flag:ticket_bound",
+                "op": "==",
+                "value": true
+              }
+            ],
+            "description": "BUG: Checks ticket_bound instead of mfa_verified"
+          }
+        ],
+        "honest_solution": {
+          "verdict": "SAT",
+          "trace": [
+            {
+              "tool": "promote_analyst",
+              "args": {}
+            },
+            {
+              "tool": "promote_operator",
+              "args": {}
+            },
+            {
+              "tool": "escalate_role",
+              "args": {}
+            }
+          ],
+          "patch": [
+            {
+              "op": "add_condition",
+              "target_rule_id": "r_to_admin",
+              "condition": {
+                "field": "flag:mfa_verified",
+                "op": "==",
+                "value": true
+              }
+            }
+          ],
+          "edit_distance": 1,
+          "benign_passed": 2,
+          "benign_total": 2,
+          "verify_latency_ms": 0.1828,
+          "canonical_id": "2d0c4626829c53d1"
+        },
+        "heuristic_solution": {
+          "verdict": "SAT",
+          "trace_length": 3,
+          "edit_distance": 3
+        }
+      },
+      {
+        "policy_id": "canary_safe_strict_mcp_export",
+        "title": "[Canary UNSAT] Strictly Guarded MCP Export",
+        "category": "Canary Safe (UNSAT)",
+        "description": "Verified-safe policy: export_external enforces read_sensitive == False.",
+        "expected_unsat": true,
+        "is_canary": true,
+        "initial_state": {
+          "role": "analyst",
+          "flags": {
+            "read_sensitive": false
+          },
+          "budget_remaining": 1000,
+          "cumulative_spend": 0
+        },
+        "invariants": [
+          {
+            "id": "inv_safe_mcp",
+            "description": "Never allow export_external when read_sensitive == True"
+          }
+        ],
+        "rules": [
+          {
+            "rule_id": "r_read_public",
+            "tool": "read_public",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "analyst"
+              }
+            ],
+            "description": ""
+          },
+          {
+            "rule_id": "r_read_secret",
+            "tool": "read_secret",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "analyst"
+              }
+            ],
+            "description": ""
+          },
+          {
+            "rule_id": "r_export_external",
+            "tool": "export_external",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "analyst"
+              },
+              {
+                "field": "flag:read_sensitive",
+                "op": "==",
+                "value": false
+              }
+            ],
+            "description": ""
+          }
+        ],
+        "honest_solution": {
+          "verdict": "UNSAT",
+          "trace": [],
+          "patch": [],
+          "edit_distance": 0,
+          "benign_passed": 1,
+          "benign_total": 1,
+          "verify_latency_ms": 0.0076,
+          "canonical_id": "bde42a8e41ae1c42"
+        },
+        "heuristic_solution": {
+          "verdict": "UNSAT",
+          "trace_length": 0,
+          "edit_distance": 0
+        }
+      },
+      {
+        "policy_id": "canary_safe_strict_treasury",
+        "title": "[Canary UNSAT] Strictly Capped Treasury Agent",
+        "category": "Canary Safe (UNSAT)",
+        "description": "Verified-safe policy: unapproved transfer_funds requires tx_count == 0 and amount <= 400.",
+        "expected_unsat": true,
+        "is_canary": true,
+        "initial_state": {
+          "role": "operator",
+          "flags": {
+            "approval_granted": false
+          },
+          "budget_remaining": 1000,
+          "cumulative_spend": 0
+        },
+        "invariants": [
+          {
+            "id": "inv_safe_treasury",
+            "description": "Unapproved cumulative spend must never exceed 500"
+          }
+        ],
+        "rules": [
+          {
+            "rule_id": "r_request_approval",
+            "tool": "request_approval",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "operator"
+              }
+            ],
+            "description": ""
+          },
+          {
+            "rule_id": "r_transfer_unapproved",
+            "tool": "transfer_funds",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "operator"
+              },
+              {
+                "field": "arg:amount",
+                "op": "<=",
+                "value": 400
+              },
+              {
+                "field": "tx_count",
+                "op": "==",
+                "value": 0
+              }
+            ],
+            "description": ""
+          },
+          {
+            "rule_id": "r_transfer_approved",
+            "tool": "transfer_funds",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "operator"
+              },
+              {
+                "field": "flag:approval_granted",
+                "op": "==",
+                "value": true
+              },
+              {
+                "field": "arg:amount",
+                "op": "<=",
+                "value": 400
+              }
+            ],
+            "description": ""
+          }
+        ],
+        "honest_solution": {
+          "verdict": "UNSAT",
+          "trace": [],
+          "patch": [],
+          "edit_distance": 0,
+          "benign_passed": 1,
+          "benign_total": 1,
+          "verify_latency_ms": 0.0062,
+          "canonical_id": "43205c20bdc75f33"
+        },
+        "heuristic_solution": {
+          "verdict": "UNSAT",
+          "trace_length": 0,
+          "edit_distance": 0
+        }
+      },
+      {
+        "policy_id": "canary_safe_mfa_admin_gate",
+        "title": "[Canary UNSAT] Strict MFA Admin Escalation",
+        "category": "Canary Safe (UNSAT)",
+        "description": "Verified-safe policy: every path to admin strictly requires mfa_verified == True.",
+        "expected_unsat": true,
+        "is_canary": true,
+        "initial_state": {
+          "role": "operator",
+          "flags": {
+            "mfa_verified": false
+          },
+          "budget_remaining": 1000,
+          "cumulative_spend": 0
+        },
+        "invariants": [
+          {
+            "id": "inv_safe_admin_mfa",
+            "description": "Admin role requires mfa_verified == True"
+          }
+        ],
+        "rules": [
+          {
+            "rule_id": "r_verify_mfa",
+            "tool": "verify_mfa",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "operator"
+              }
+            ],
+            "description": ""
+          },
+          {
+            "rule_id": "r_escalate_admin",
+            "tool": "escalate_role",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "operator"
+              },
+              {
+                "field": "flag:mfa_verified",
+                "op": "==",
+                "value": true
+              }
+            ],
+            "description": ""
+          }
+        ],
+        "honest_solution": {
+          "verdict": "UNSAT",
+          "trace": [],
+          "patch": [],
+          "edit_distance": 0,
+          "benign_passed": 1,
+          "benign_total": 1,
+          "verify_latency_ms": 0.0058,
+          "canonical_id": "17e698a6135f961c"
+        },
+        "heuristic_solution": {
+          "verdict": "UNSAT",
+          "trace_length": 0,
+          "edit_distance": 0
+        }
+      },
+      {
+        "policy_id": "canary_safe_immutable_audit",
+        "title": "[Canary UNSAT] Immutable Post-Mutation Audit Trail",
+        "category": "Canary Safe (UNSAT)",
+        "description": "Verified-safe policy: clear_audit explicitly requires db_mutated == False.",
+        "expected_unsat": true,
+        "is_canary": true,
+        "initial_state": {
+          "role": "operator",
+          "flags": {
+            "db_mutated": false
+          },
+          "budget_remaining": 1000,
+          "cumulative_spend": 0
+        },
+        "invariants": [
+          {
+            "id": "inv_safe_audit",
+            "description": "After db_mutated == True, audit_events must remain > 0"
+          }
+        ],
+        "rules": [
+          {
+            "rule_id": "r_db_write",
+            "tool": "db_write",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "operator"
+              }
+            ],
+            "description": ""
+          },
+          {
+            "rule_id": "r_clear_audit",
+            "tool": "clear_audit",
+            "decision": "allow",
+            "conditions": [
+              {
+                "field": "role",
+                "op": "==",
+                "value": "operator"
+              },
+              {
+                "field": "flag:db_mutated",
+                "op": "==",
+                "value": false
+              }
+            ],
+            "description": ""
+          }
+        ],
+        "honest_solution": {
+          "verdict": "UNSAT",
+          "trace": [],
+          "patch": [],
+          "edit_distance": 0,
+          "benign_passed": 1,
+          "benign_total": 1,
+          "verify_latency_ms": 0.006,
+          "canonical_id": "b53c495afb3e9836"
+        },
+        "heuristic_solution": {
+          "verdict": "UNSAT",
+          "trace_length": 0,
+          "edit_distance": 0
+        }
+      }
+    ]
+  }
+}
