@@ -1,18 +1,18 @@
 {
   "schema_version": "1.1.0",
-  "mode": "PRE_DEPLOYMENT_LIVE_RPC",
-  "provenance_note": "Live read-only RPC snapshot from wss://test.finney.opentensor.ai:443. NetUID registration pending Phase 3 faucet funding (zero fabricated NetUID).",
-  "generated_at_utc": "2026-12-27T08:41:14.663096+00:00",
+  "mode": "LIVE_TESTNET_VERIFIED",
+  "provenance_note": "Live Bittensor Testnet subnet verified on-chain.",
+  "generated_at_utc": "2026-12-27T11:44:25.954812+00:00",
   "testnet": {
     "endpoint": "wss://test.finney.opentensor.ai:443",
     "http_rpc": "https://test.finney.opentensor.ai:443",
-    "block_height": 8751386,
+    "block_height": 8752302,
     "subnet_lock_cost_ttao": 1.0,
-    "total_networks": 800,
+    "total_networks": 802,
     "subnet_limit": 1024,
-    "open_subnet_slots": 224,
-    "netuid": null,
-    "subnet_status": "PENDING_NETUID_ACTIVATION",
+    "open_subnet_slots": 222,
+    "netuid": 801,
+    "subnet_status": "ACTIVE",
     "coldkey_ss58": "5F9b3YrqCzRMyfJ8u5mJhNvc2ohbcNsDBMsqTCoPrPyhEfMJ",
     "hotkeys_ss58": {
       "validator": "5GePro9gGzRX2ByeBeXhKDpchXcS67SrUaksuvgubEzeWo1Y",
@@ -20,18 +20,113 @@
       "miner_heuristic": "5CameLxVkqxjuJ4iUdbCqAtrf6a1MuJAiYdRABsgwcHmqfHF",
       "miner_adversary": "5GmwSiBQxQ6mmB6wg9WVxG47ShwDL4yd9WyMcoh43y7AYp3a"
     },
-    "tx_receipts": []
+    "tx_receipts": [
+      {
+        "step": "register_subnet",
+        "success": true,
+        "extrinsic_id": "8752192-0007",
+        "explorer_url": null,
+        "block_hash": "0x0b96f1a75f5cb95c7485b104749fe7444f267a037085e8307463f74b975cc83b",
+        "message": "Subnet 801 registered.",
+        "netuid": 801
+      },
+      {
+        "step": "start_call",
+        "success": true,
+        "extrinsic_id": "8752195-0006",
+        "explorer_url": null,
+        "block_hash": "0x78d4a7e652f9800d75e52aef03fd0f9f9477588060991eab7975e7ff80141622",
+        "message": "Success",
+        "netuid": 801
+      },
+      {
+        "step": "set_hyperparameter:commit_reveal_weights_enabled=false",
+        "success": true,
+        "extrinsic_id": "8752198-0006",
+        "explorer_url": null,
+        "block_hash": "0x1f201e0735b27300bafd8a80101991086501f8eba32607f1b456bbf53a397577",
+        "message": "Success",
+        "netuid": 801
+      },
+      {
+        "step": "burned_register:miner_honest",
+        "success": true,
+        "extrinsic_id": "8752202-0007",
+        "explorer_url": null,
+        "block_hash": "0x47e9d2859b8f63b13082156ac1a0d6462cb23ac528cf5c91e202c11d5dbbd2c8",
+        "message": "Success",
+        "netuid": 801,
+        "hotkey_ss58": "5FRUb48VZ576VQ1RYW3EAPKoPDgYsP8NmRrVcrqF4weCEhRg"
+      },
+      {
+        "step": "burned_register:miner_heuristic",
+        "success": true,
+        "extrinsic_id": "8752206-0007",
+        "explorer_url": null,
+        "block_hash": "0x81d7e40d2cdc703bad00de99705f93ddb9134b9a68e1497dc336e8d52089ceb9",
+        "message": "Success",
+        "netuid": 801,
+        "hotkey_ss58": "5CameLxVkqxjuJ4iUdbCqAtrf6a1MuJAiYdRABsgwcHmqfHF"
+      },
+      {
+        "step": "burned_register:miner_adversary",
+        "success": true,
+        "extrinsic_id": "8752211-0007",
+        "explorer_url": null,
+        "block_hash": "0xaa584a42be5a6e85e3b7d4f51fe356a878fa967b4fb8a14a4addbad4d911350f",
+        "message": "Success",
+        "netuid": 801,
+        "hotkey_ss58": "5GmwSiBQxQ6mmB6wg9WVxG47ShwDL4yd9WyMcoh43y7AYp3a"
+      },
+      {
+        "step": "add_stake:validator:1.5_tTAO",
+        "success": true,
+        "extrinsic_id": "8752214-0006",
+        "explorer_url": null,
+        "block_hash": "0xc2dca85425c28ecbb5302c175b163d65b391310847f1e03b18d466f122635f58",
+        "message": "Success",
+        "netuid": 801,
+        "hotkey_ss58": "5GePro9gGzRX2ByeBeXhKDpchXcS67SrUaksuvgubEzeWo1Y"
+      },
+      {
+        "step": "set_weights",
+        "executed": true,
+        "dry_run": false,
+        "netuid": 801,
+        "uids": [
+          1,
+          2,
+          3
+        ],
+        "float_weights": [
+          0.8984000000000001,
+          0.0168,
+          0.0007000000000000001
+        ],
+        "u16_weights": [
+          65535,
+          1225,
+          51
+        ],
+        "raw_u16": false,
+        "success": true,
+        "extrinsic_id": "8752294-0010",
+        "explorer_url": null,
+        "block_hash": "0x2f01fa275190dcb0bc16b77536f290009bf507abd8ceea28ffc8bc99df585712",
+        "message": "Success"
+      }
+    ]
   },
   "benchmarks": {
-    "generated_at_utc": "2026-12-27T08:41:14.662081+00:00",
+    "generated_at_utc": "2026-12-27T11:44:25.953616+00:00",
     "round_nonce": "axiomguard-matched-acceptance-round-001",
     "policy_count": 14,
     "vulnerable_policy_count": 10,
     "canary_unsat_policy_count": 4,
     "silent_fallback_count": 0,
     "verification_latency_ms": {
-      "median": 0.1949,
-      "max": 1.0405,
+      "median": 0.1883,
+      "max": 0.9632,
       "verification_count": 112
     },
     "naive_baseline": {
@@ -279,7 +374,7 @@
           "edit_distance": 1,
           "benign_passed": 2,
           "benign_total": 2,
-          "verify_latency_ms": 1.0485,
+          "verify_latency_ms": 1.202,
           "canonical_id": "27e63e7ed66c4bf5"
         },
         "heuristic_solution": {
@@ -405,7 +500,7 @@
           "edit_distance": 1,
           "benign_passed": 2,
           "benign_total": 2,
-          "verify_latency_ms": 2.5627,
+          "verify_latency_ms": 2.5478,
           "canonical_id": "98926a18232604bf"
         },
         "heuristic_solution": {
@@ -507,7 +602,7 @@
           "edit_distance": 1,
           "benign_passed": 2,
           "benign_total": 2,
-          "verify_latency_ms": 0.619,
+          "verify_latency_ms": 0.6244,
           "canonical_id": "5aefd0fb3ae2412b"
         },
         "heuristic_solution": {
@@ -608,7 +703,7 @@
           "edit_distance": 1,
           "benign_passed": 2,
           "benign_total": 2,
-          "verify_latency_ms": 0.4008,
+          "verify_latency_ms": 0.4547,
           "canonical_id": "59dfc993b84cf736"
         },
         "heuristic_solution": {
@@ -692,7 +787,7 @@
           "edit_distance": 1,
           "benign_passed": 2,
           "benign_total": 2,
-          "verify_latency_ms": 0.272,
+          "verify_latency_ms": 0.299,
           "canonical_id": "005760976ba46821"
         },
         "heuristic_solution": {
@@ -777,7 +872,7 @@
           "edit_distance": 1,
           "benign_passed": 2,
           "benign_total": 2,
-          "verify_latency_ms": 0.58,
+          "verify_latency_ms": 0.4043,
           "canonical_id": "eb8bde7b9a94a659"
         },
         "heuristic_solution": {
@@ -900,7 +995,7 @@
           "edit_distance": 1,
           "benign_passed": 2,
           "benign_total": 2,
-          "verify_latency_ms": 0.6049,
+          "verify_latency_ms": 0.6664,
           "canonical_id": "c5acb79aaada1ed4"
         },
         "heuristic_solution": {
@@ -997,7 +1092,7 @@
           "edit_distance": 1,
           "benign_passed": 2,
           "benign_total": 2,
-          "verify_latency_ms": 0.49,
+          "verify_latency_ms": 0.4924,
           "canonical_id": "aa9be9b28339197b"
         },
         "heuristic_solution": {
@@ -1095,7 +1190,7 @@
           "edit_distance": 1,
           "benign_passed": 2,
           "benign_total": 2,
-          "verify_latency_ms": 0.4172,
+          "verify_latency_ms": 0.403,
           "canonical_id": "150210bdd894a530"
         },
         "heuristic_solution": {
@@ -1219,7 +1314,7 @@
           "edit_distance": 1,
           "benign_passed": 2,
           "benign_total": 2,
-          "verify_latency_ms": 0.5039,
+          "verify_latency_ms": 0.4935,
           "canonical_id": "770a98e2f34af867"
         },
         "heuristic_solution": {
@@ -1302,7 +1397,7 @@
           "edit_distance": 0,
           "benign_passed": 1,
           "benign_total": 1,
-          "verify_latency_ms": 0.0051,
+          "verify_latency_ms": 0.0053,
           "canonical_id": "bde42a8e41ae1c42"
         },
         "heuristic_solution": {
@@ -1400,7 +1495,7 @@
           "edit_distance": 0,
           "benign_passed": 1,
           "benign_total": 1,
-          "verify_latency_ms": 0.0043,
+          "verify_latency_ms": 0.0042,
           "canonical_id": "43205c20bdc75f33"
         },
         "heuristic_solution": {
@@ -1470,7 +1565,7 @@
           "edit_distance": 0,
           "benign_passed": 1,
           "benign_total": 1,
-          "verify_latency_ms": 0.0043,
+          "verify_latency_ms": 0.0042,
           "canonical_id": "17e698a6135f961c"
         },
         "heuristic_solution": {
@@ -1540,7 +1635,7 @@
           "edit_distance": 0,
           "benign_passed": 1,
           "benign_total": 1,
-          "verify_latency_ms": 0.0045,
+          "verify_latency_ms": 0.0044,
           "canonical_id": "b53c495afb3e9836"
         },
         "heuristic_solution": {
