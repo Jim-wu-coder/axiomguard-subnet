@@ -723,3 +723,195 @@ def test_keepalive_live_uid_score_mapping_and_snapshot_schema(tmp_path: Path) ->
         assert snap["testnet"]["lifecycle_state"] == "started"
     else:
         assert snap["testnet"]["subnet_status"] != "ACTIVE"
+
+
+def _run_stubbed_keepalive_main(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    pre_hotkeys: list[str],
+    post_hotkeys: list[str],
+    plan_ok: bool = True,
+    post_active: list[bool] | None = None,
+) -> int:
+    """Exercise scripts.keepalive_weights.main(--netuid 801 --dry-run) purely in memory (zero wallets/RPC)."""
+    import scripts.keepalive_weights as kw
+
+    pub_hotkeys = {
+        "validator": "V",
+        "miner_honest": "H",
+        "miner_heuristic": "G",
+        "miner_adversary": "A",
+    }
+    calls = {"count": 0}
+
+    class FakeSubtensor:
+        def __init__(self, endpoint: str) -> None:
+            self.endpoint = endpoint
+            self.block = 8752500
+
+        def read(self, key: str, **kwargs):
+            if key == "metagraph":
+                calls["count"] += 1
+                hks = pre_hotkeys if calls["count"] == 1 else post_hotkeys
+                act = post_active if (calls["count"] > 1 and post_active is not None) else [True] * len(hks)
+                return {
+                    "num_uids": len(hks),
+                    "hotkeys": list(hks),
+                    "active": list(act),
+                    "validator_permit": [False] * len(hks),
+                    "last_update": [8752450] * len(hks),
+                    "activity_cutoff": 5000,
+                    "weights_rate_limit": 100,
+                    "tempo": 360,
+                    "last_step": 0,
+                    "network_registered_at": 8752192,
+                    "blocks_since_last_step": 308,
+                    "commit_reveal_weights_enabled": False,
+                }
+            if key == "subnet_state":
+                return bt.SubnetLifecycleState.STARTED
+            if key == "weights":
+                return {0: {1: 0.9, 2: 0.08, 3: 0.02}}
+            raise KeyError(key)
+
+        def query(self, storage_key, params):
+            return [(1, 65535), (2, 1225), (3, 51)]
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(kw, "load_public_wallet_addresses", lambda wd, wn: {"hotkeys_ss58": pub_hotkeys})
+    monkeypatch.setattr(kw.bt, "Wallet", lambda **kwargs: object())
+    monkeypatch.setattr(kw.bt, "Subtensor", FakeSubtensor)
+    monkeypatch.setattr(
+        kw,
+        "submit_validator_weights",
+        lambda **kwargs: {
+            "executed": False,
+            "dry_run": True,
+            "netuid": 801,
+            "uids": [1, 2, 3],
+            "u16_weights": [65535, 1225, 51],
+            "plan_ok": plan_ok,
+            "success": plan_ok,
+            "violations": [] if plan_ok else ["simulated_plan_failure"],
+            "warnings": [],
+        },
+    )
+    monkeypatch.setattr(sys, "argv", ["keepalive_weights.py", "--netuid", "801", "--dry-run"])
+    return kw.main()
+
+
+def test_p1_1_keepalive_valid_order_plan_true_and_plan_false(monkeypatch: pytest.MonkeyPatch) -> None:
+    """P1-1: Valid pinned order V,H,G,A passes when plan_ok=True (exit 0) and fails when plan_ok=False (exit 1)."""
+    rc_ok = _run_stubbed_keepalive_main(
+        monkeypatch,
+        pre_hotkeys=["V", "H", "G", "A"],
+        post_hotkeys=["V", "H", "G", "A"],
+        plan_ok=True,
+    )
+    assert rc_ok == 0
+
+    rc_fail = _run_stubbed_keepalive_main(
+        monkeypatch,
+        pre_hotkeys=["V", "H", "G", "A"],
+        post_hotkeys=["V", "H", "G", "A"],
+        plan_ok=False,
+    )
+    assert rc_fail == 1
+
+
+def test_p1_1_keepalive_rejects_swapped_roles(monkeypatch: pytest.MonkeyPatch) -> None:
+    """P1-1: Swapped role order H,V,G,A MUST be rejected (exit 1) even when plan_ok=True."""
+    from scripts.keepalive_weights import verify_exact_4_uid_mapping
+
+    hotkeys = {"validator": "V", "miner_honest": "H", "miner_heuristic": "G", "miner_adversary": "A"}
+    swapped_map = {hk: i for i, hk in enumerate(["H", "V", "G", "A"])}
+    ok, _, errs = verify_exact_4_uid_mapping(swapped_map, hotkeys, total_metagraph_uids=4)
+    assert ok is False
+    assert any("Role-to-UID mismatch" in e for e in errs)
+
+    rc = _run_stubbed_keepalive_main(
+        monkeypatch,
+        pre_hotkeys=["H", "V", "G", "A"],
+        post_hotkeys=["H", "V", "G", "A"],
+        plan_ok=True,
+    )
+    assert rc == 1
+
+
+def test_p1_1_keepalive_rejects_extra_fifth_uid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """P1-1: Extra 5th UID V,H,G,A,extra MUST be rejected (exit 1) under exact 4-UID contract."""
+    from scripts.keepalive_weights import verify_exact_4_uid_mapping
+
+    hotkeys = {"validator": "V", "miner_honest": "H", "miner_heuristic": "G", "miner_adversary": "A"}
+    five_map = {hk: i for i, hk in enumerate(["V", "H", "G", "A", "extra"])}
+    ok, _, errs = verify_exact_4_uid_mapping(five_map, hotkeys, total_metagraph_uids=5)
+    assert ok is False
+    assert any("5 UIDs" in e for e in errs)
+
+    rc = _run_stubbed_keepalive_main(
+        monkeypatch,
+        pre_hotkeys=["V", "H", "G", "A", "extra"],
+        post_hotkeys=["V", "H", "G", "A", "extra"],
+        plan_ok=True,
+    )
+    assert rc == 1
+
+
+def test_p1_1_keepalive_rejects_post_read_role_swap_or_inactive_role(monkeypatch: pytest.MonkeyPatch) -> None:
+    """P1-1: Post-read metagraph role swap (V,H,G,A -> H,V,G,A) or inactive role MUST fail (exit 1)."""
+    rc_swapped_post = _run_stubbed_keepalive_main(
+        monkeypatch,
+        pre_hotkeys=["V", "H", "G", "A"],
+        post_hotkeys=["H", "V", "G", "A"],
+        plan_ok=True,
+    )
+    assert rc_swapped_post == 1
+
+    rc_extra_post = _run_stubbed_keepalive_main(
+        monkeypatch,
+        pre_hotkeys=["V", "H", "G", "A"],
+        post_hotkeys=["V", "H", "G", "A", "extra"],
+        plan_ok=True,
+    )
+    assert rc_extra_post == 1
+
+    rc_inactive_role = _run_stubbed_keepalive_main(
+        monkeypatch,
+        pre_hotkeys=["V", "H", "G", "A"],
+        post_hotkeys=["V", "H", "G", "A"],
+        post_active=[True, False, True, True],
+        plan_ok=True,
+    )
+    assert rc_inactive_role == 1
+
+
+def test_p1_2_js_engine_rejects_truncated_and_mismatched_policy_profile() -> None:
+    """P1-2: mechanism_engine.js MUST reject truncated (1-element) or ID-mismatched interactive_policy_profile."""
+    snap = json.loads((REPO_ROOT / "web" / "verified_testnet_snapshot.json").read_text(encoding="utf-8"))
+    sat_ids = [p["policy_id"] for p in snap["benchmarks"]["policy_catalog"] if not p["expected_unsat"]]
+    full_profile = snap["benchmarks"]["interactive_policy_profile"]
+    assert len(sat_ids) == 10 and len(full_profile) == 10
+
+    node_script = f"""
+    const eng = require({json.dumps(str(REPO_ROOT / 'web' / 'mechanism_engine.js'))});
+    const fullProfile = {json.dumps(full_profile)};
+    const satIds = {json.dumps(sat_ids)};
+    const truncated = fullProfile.slice(0, 1);
+    const duped = fullProfile.map(() => fullProfile[0]);
+    const out = {{
+      fullValid: eng.isValidPolicyProfile(fullProfile, satIds),
+      truncValid: eng.isValidPolicyProfile(truncated, satIds),
+      dupedValid: eng.isValidPolicyProfile(duped, satIds),
+      truncSim: eng.simulateInteractiveRound({{ policyProfile: truncated, expectedSatPolicyIds: satIds }}),
+    }};
+    console.log(JSON.stringify(out));
+    """
+    proc = subprocess.run(["node", "-e", node_script], capture_output=True, text=True, check=True)
+    res = json.loads(proc.stdout)
+    assert res["fullValid"] is True
+    assert res["truncValid"] is False
+    assert res["dupedValid"] is False
+    assert res["truncSim"]["error"] == "MISSING_POLICY_PROFILE"
+    assert res["truncSim"]["explicit_fallback_used"] is True

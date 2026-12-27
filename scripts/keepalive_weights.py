@@ -6,16 +6,18 @@ Honest scope (Bittensor Subtensor semantics):
   and refreshes on-chain Weights[netuid, 0]. It does NOT refresh LastUpdate for
   miner UIDs 1, 2, or 3 (Subtensor checks each UID's LastUpdate independently
   against activity_cutoff during epoch evaluation).
-- This utility:
-  1. Verifies exact 4-UID hotkey mapping (validator + miner_honest + miner_heuristic
-     + miner_adversary) — fails non-zero if any expected UID is missing.
-  2. Monitors per-UID LastUpdate age vs activity_cutoff and validator_permit,
-     emitting explicit stale_warning alerts before cutoff.
-  3. In --dry-run mode, verifies plan_ok, exact 4-UID mapping, active lifecycle,
-     and non-stale validator state — failing non-zero if ANY check fails.
-  4. In live mode, executes SetWeights (raw_u16=False) and immediately re-reads
-     lifecycle_state, active vector, and raw SubtensorModule.Weights[netuid, 0],
-     failing non-zero if post-read chain state disagrees with submitted weights.
+- Strict 4-UID Operator Identity Contract (pinned to NetUID 801 deployment):
+  - Requires exact metagraph size len(hotkeys) == 4 (rejects missing or extra UIDs).
+  - Pins exact role-to-UID order:
+      UID 0 = validator, UID 1 = miner_honest, UID 2 = miner_heuristic, UID 3 = miner_adversary
+    (rejects swapped roles such as H,V,G,A on BOTH pre-write AND post-read metagraphs!).
+  - Verifies exact per-role activity vector [True, True, True, True] on post-read.
+  - Monitors per-UID LastUpdate age vs activity_cutoff and validator_permit,
+    emitting explicit stale_warning alerts before cutoff.
+  - In --dry-run mode, fails non-zero if plan_ok is False or ANY identity/lifecycle/stale check fails.
+  - In live mode, executes SetWeights (raw_u16=False) and re-reads metagraph role identities,
+    lifecycle_state, active vector, and raw SubtensorModule.Weights[netuid, 0], failing non-zero
+    on any mismatch.
 
 Usage:
   ../.venv/bin/python scripts/keepalive_weights.py --netuid 801 [--dry-run]
@@ -47,33 +49,69 @@ from scripts.deploy_and_activate import DEFAULT_WALLET_DIR, HOTKEY_ROLES, load_p
 from scripts.run_matched_acceptance import run_suite
 
 MINER_ROLES = ("miner_honest", "miner_heuristic", "miner_adversary")
+EXPECTED_ROLE_UIDS: dict[str, int] = {
+    "validator": 0,
+    "miner_honest": 1,
+    "miner_heuristic": 2,
+    "miner_adversary": 3,
+}
 
 
 def verify_exact_4_uid_mapping(
     hk_to_uid: Mapping[str, int],
     hotkeys_ss58: Mapping[str, str],
+    *,
+    expected_role_uids: Mapping[str, int] = EXPECTED_ROLE_UIDS,
+    total_metagraph_uids: int | None = None,
 ) -> tuple[bool, dict[str, int], list[str]]:
-    """Require exact 4-role hotkey mapping (validator + 3 distinct miner UIDs)."""
+    """Enforce exact 4-UID deployment contract: exact 4 UIDs in pinned 0/1/2/3 role order."""
     role_uids: dict[str, int] = {}
     errors: list[str] = []
+
+    expected_count = len(HOTKEY_ROLES)
+    observed_count = int(total_metagraph_uids) if total_metagraph_uids is not None else len(hk_to_uid)
+    if observed_count != expected_count:
+        errors.append(
+            f"Exact 4-UID contract violated: metagraph has {observed_count} UIDs (expected exactly {expected_count})"
+        )
+    if len(hk_to_uid) != expected_count:
+        errors.append(
+            f"Exact 4-UID contract violated: unique hotkey mapping has {len(hk_to_uid)} entries (expected {expected_count})"
+        )
+
     for role in HOTKEY_ROLES:
         addr = hotkeys_ss58.get(role, "")
+        expected_uid = int(expected_role_uids[role])
+        if not addr:
+            errors.append(f"Missing public address configuration for role {role!r}")
+            continue
         uid = hk_to_uid.get(addr)
         if uid is None:
             errors.append(f"Missing expected hotkey for role {role!r} ({addr})")
         else:
-            role_uids[role] = int(uid)
-    if len(set(role_uids.values())) != len(HOTKEY_ROLES):
-        errors.append(f"Expected 4 distinct UIDs for {HOTKEY_ROLES}, got {role_uids}")
+            uid_int = int(uid)
+            role_uids[role] = uid_int
+            if uid_int != expected_uid:
+                errors.append(
+                    f"Role-to-UID mismatch for {role!r}: expected UID {expected_uid}, found UID {uid_int} ({addr})"
+                )
+
+    if len(role_uids) == expected_count and set(role_uids.values()) != set(expected_role_uids.values()):
+        errors.append(f"Role UID set mismatch: got {role_uids}, expected {dict(expected_role_uids)}")
+
     return len(errors) == 0, role_uids, errors
 
 
 def compute_live_uid_scores(
     hk_to_uid: Mapping[str, int],
     hotkeys_ss58: Mapping[str, str],
+    *,
+    total_metagraph_uids: int | None = None,
 ) -> dict[int, float]:
-    """Run deterministic PoC AxiomGuardMechanism scoring round and map scores to exact 3 miner UIDs."""
-    mapping_ok, role_uids, map_errors = verify_exact_4_uid_mapping(hk_to_uid, hotkeys_ss58)
+    """Run deterministic PoC AxiomGuardMechanism scoring round and map scores to pinned miner UIDs 1/2/3."""
+    mapping_ok, role_uids, map_errors = verify_exact_4_uid_mapping(
+        hk_to_uid, hotkeys_ss58, total_metagraph_uids=total_metagraph_uids
+    )
     if not mapping_ok:
         raise RuntimeError(f"Exact 4-UID mapping failed: {'; '.join(map_errors)}")
 
@@ -97,10 +135,21 @@ def evaluate_keepalive_outcome(
     expected_uids: Sequence[int],
     expected_u16_weights: Sequence[int],
     validator_uid: int = 0,
+    post_mapping_ok: bool | None = None,
+    post_mapping_errors: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Strictly evaluate dry-run or live post-read state (zero false-green exits)."""
     errors: list[str] = list(mapping_errors)
+    if post_mapping_ok is False:
+        errors.extend(post_mapping_errors or ["Post-read metagraph failed exact 4-UID role-to-UID check"])
+    elif post_mapping_errors:
+        errors.extend(post_mapping_errors)
     warnings: list[str] = []
+
+    if validator_uid != EXPECTED_ROLE_UIDS["validator"]:
+        errors.append(
+            f"Validator UID mismatch: expected pinned UID {EXPECTED_ROLE_UIDS['validator']}, got {validator_uid}"
+        )
 
     lifecycle_ok = is_lifecycle_active(summary.get("lifecycle_state"))
     if not lifecycle_ok:
@@ -108,10 +157,17 @@ def evaluate_keepalive_outcome(
 
     uid_count = int(summary.get("uid_count", 0))
     active_count = int(summary.get("active_uid_count", 0))
-    if uid_count < 4:
-        errors.append(f"uid_count < 4 (got {uid_count})")
-    if active_count < 4:
-        errors.append(f"active_uid_count < 4 (got {active_count})")
+    if uid_count != 4:
+        errors.append(f"Exact 4-UID contract violated on post-read: uid_count={uid_count} (expected exactly 4)")
+    if active_count != 4:
+        errors.append(f"Exact 4-UID contract violated on post-read: active_uid_count={active_count} (expected exactly 4)")
+
+    active_vector = list(summary.get("active_vector") or [])
+    expected_active = [True, True, True, True]
+    if active_vector and [bool(x) for x in active_vector] != expected_active:
+        errors.append(
+            f"Per-role activity vector mismatch on post-read: got {active_vector}, expected {expected_active}"
+        )
 
     stale_uids = list(summary.get("stale_uids") or [])
     approaching_uids = list(summary.get("approaching_cutoff_uids") or [])
@@ -137,12 +193,11 @@ def evaluate_keepalive_outcome(
         if not plan_ok:
             errors.append(
                 f"SetWeights dry-run plan_ok is False (violations={weight_submission.get('violations')}, "
-                f"warnings={weight_submission.get('warnings')})"
+                f"warnings={weight_submission.get('warnings')}, error={weight_submission.get('error')})"
             )
     else:
         if not bool(weight_submission.get("success", False)):
             errors.append(f"SetWeights extrinsic failed: {weight_submission.get('message')}")
-        # Post-read verification of raw Weights[netuid, validator_uid]
         raw_row = summary.get("raw_uid0_weights")
         expected_pairs = [[int(u), int(w)] for u, w in zip(expected_uids, expected_u16_weights)]
         if raw_row is None:
@@ -150,15 +205,22 @@ def evaluate_keepalive_outcome(
         elif sorted(raw_row) != sorted(expected_pairs):
             errors.append(f"Post-read raw_uid0_weights mismatch: on-chain={raw_row} vs submitted={expected_pairs}")
 
+    effective_mapping_ok = bool(mapping_ok and (post_mapping_ok is not False))
     return {
         "ok": len(errors) == 0,
-        "mapping_ok": mapping_ok,
+        "mapping_ok": effective_mapping_ok,
+        "post_mapping_ok": post_mapping_ok if post_mapping_ok is not None else mapping_ok,
         "lifecycle_ok": lifecycle_ok,
         "stale_alert": stale_alert,
         "stale_warning": len(approaching_uids) > 0 or stale_alert,
         "errors": errors,
         "warnings": warnings,
     }
+
+
+def _extract_hotkey_map(mg: Any) -> tuple[dict[str, int], int]:
+    hk_list = list(mg.get("hotkeys", []) if isinstance(mg, Mapping) else [])
+    return {str(addr): idx for idx, addr in enumerate(hk_list)}, len(hk_list)
 
 
 def run_keepalive(
@@ -175,12 +237,13 @@ def run_keepalive(
     st = bt.Subtensor(endpoint)
     try:
         mg = st.read("metagraph", netuid=netuid)
-        hk_list = list(mg.get("hotkeys", []) if isinstance(mg, dict) else [])
-        hk_to_uid = {addr: idx for idx, addr in enumerate(hk_list)}
+        hk_to_uid, pre_total = _extract_hotkey_map(mg)
     finally:
         st.close()
 
-    mapping_ok, role_uids, map_errors = verify_exact_4_uid_mapping(hk_to_uid, pub["hotkeys_ss58"])
+    mapping_ok, role_uids, map_errors = verify_exact_4_uid_mapping(
+        hk_to_uid, pub["hotkeys_ss58"], total_metagraph_uids=pre_total
+    )
     if not mapping_ok:
         return {
             "ok": False,
@@ -188,11 +251,12 @@ def run_keepalive(
             "netuid": netuid,
             "dry_run": dry_run,
             "scope_note": "Refreshes Validator UID 0 weight freshness & monitors per-UID LastUpdate age vs activity_cutoff.",
+            "role_uids": role_uids,
             "errors": map_errors,
             "warnings": [],
         }
 
-    uid_scores = compute_live_uid_scores(hk_to_uid, pub["hotkeys_ss58"])
+    uid_scores = compute_live_uid_scores(hk_to_uid, pub["hotkeys_ss58"], total_metagraph_uids=pre_total)
     try:
         res = submit_validator_weights(
             netuid=netuid,
@@ -220,13 +284,21 @@ def run_keepalive(
         mg2 = st2.read("metagraph", netuid=netuid)
         state2 = st2.read("subnet_state", netuid=netuid)
         weights2 = st2.read("weights", netuid=netuid, mechid=0)
+        hk_to_uid_post, post_total = _extract_hotkey_map(mg2)
+        post_mapping_ok, post_role_uids, post_map_errors = verify_exact_4_uid_mapping(
+            hk_to_uid_post, pub["hotkeys_ss58"], total_metagraph_uids=post_total
+        )
         raw_row_0 = None
-        try:
-            raw_q = st2.query(("SubtensorModule", "Weights"), [netuid, role_uids["validator"]])
-            if isinstance(raw_q, Sequence):
-                raw_row_0 = [(int(pair[0]), int(pair[1])) for pair in raw_q]
-        except Exception:
-            raw_row_0 = None
+        if post_mapping_ok:
+            try:
+                raw_q = st2.query(
+                    ("SubtensorModule", "Weights"),
+                    [netuid, post_role_uids["validator"]],
+                )
+                if isinstance(raw_q, Sequence):
+                    raw_row_0 = [(int(pair[0]), int(pair[1])) for pair in raw_q]
+            except Exception:
+                raw_row_0 = None
         summary = parse_metagraph_summary(
             mg2,
             state2,
@@ -246,7 +318,9 @@ def run_keepalive(
         summary=summary,
         expected_uids=res.get("uids", []),
         expected_u16_weights=res.get("u16_weights", []),
-        validator_uid=role_uids["validator"],
+        validator_uid=post_role_uids.get("validator", -1) if post_mapping_ok else role_uids["validator"],
+        post_mapping_ok=post_mapping_ok,
+        post_mapping_errors=[f"Post-read identity check failed: {e}" for e in post_map_errors],
     )
 
     return {
@@ -259,6 +333,7 @@ def run_keepalive(
             "LastUpdate age vs activity_cutoff. Does NOT refresh miner UIDs 1/2/3."
         ),
         "role_uids": role_uids,
+        "post_role_uids": post_role_uids,
         "uid_scores": uid_scores,
         "weight_submission": res,
         "subnet_summary": summary,
