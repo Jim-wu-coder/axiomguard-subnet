@@ -114,36 +114,48 @@
     };
   }
 
-  function isValidPolicyProfile(profile) {
+  function isValidPolicyProfile(profile, expectedSatPolicyIds) {
     if (!Array.isArray(profile) || profile.length === 0) return false;
-    return profile.every(
-      (p) =>
-        p &&
-        typeof p === "object" &&
-        Number.isFinite(Number(p.honest_trace_len)) &&
-        Number(p.honest_trace_len) > 0 &&
-        Number.isFinite(Number(p.heur_trace_len)) &&
-        Number(p.heur_trace_len) > 0 &&
-        Number.isFinite(Number(p.honest_edit_dist)) &&
-        Number(p.honest_edit_dist) > 0 &&
-        Number.isFinite(Number(p.heur_edit_dist)) &&
-        Number(p.heur_edit_dist) > 0 &&
-        typeof p.heur_shares_class_with_honest === "boolean"
-    );
+    const seenIds = new Set();
+    for (const p of profile) {
+      if (!p || typeof p !== "object") return false;
+      if (typeof p.policy_id !== "string" || !p.policy_id.trim()) return false;
+      if (seenIds.has(p.policy_id)) return false;
+      seenIds.add(p.policy_id);
+      if (!Number.isFinite(Number(p.honest_trace_len)) || Number(p.honest_trace_len) <= 0) return false;
+      if (!Number.isFinite(Number(p.heur_trace_len)) || Number(p.heur_trace_len) <= 0) return false;
+      if (!Number.isFinite(Number(p.honest_edit_dist)) || Number(p.honest_edit_dist) <= 0) return false;
+      if (!Number.isFinite(Number(p.heur_edit_dist)) || Number(p.heur_edit_dist) <= 0) return false;
+      if (typeof p.heur_shares_class_with_honest !== "boolean") return false;
+    }
+    if (expectedSatPolicyIds !== undefined && expectedSatPolicyIds !== null) {
+      const expectedList = Array.isArray(expectedSatPolicyIds)
+        ? expectedSatPolicyIds
+        : Array.from(expectedSatPolicyIds);
+      if (expectedList.length === 0) return false;
+      const expectedSet = new Set(expectedList);
+      if (expectedSet.size !== expectedList.length) return false;
+      if (seenIds.size !== expectedSet.size) return false;
+      for (const id of expectedSet) {
+        if (!seenIds.has(id)) return false;
+      }
+    }
+    return true;
   }
 
   /**
    * Simulate side-by-side Naive Baseline vs AxiomGuard 4-Layer Mechanism
    * over an explicit validated policyProfile (matches Python to <1e-9).
-   * Never silently substitutes a default profile when missing/invalid.
+   * Never silently substitutes a default profile when missing, truncated, or mismatched.
    */
   function simulateInteractiveRound(opts) {
     const profile = opts && opts.policyProfile;
-    if (!isValidPolicyProfile(profile)) {
+    const expectedSatPolicyIds = opts ? opts.expectedSatPolicyIds : undefined;
+    if (!isValidPolicyProfile(profile, expectedSatPolicyIds)) {
       return {
         error: "MISSING_POLICY_PROFILE",
         explicit_fallback_used: true,
-        message: "interactive_policy_profile is missing or invalid in verified snapshot.",
+        message: "interactive_policy_profile is missing, truncated, or mismatched against SAT catalog.",
       };
     }
 
