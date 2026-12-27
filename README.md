@@ -84,11 +84,36 @@ uv pip install --python .venv/bin/python bittensor==11.3.17 pytest
 
 ---
 
-## Bittensor Testnet Deployment & Verification Status
+## Live Bittensor Testnet Deployment & On-Chain Verification (**NetUID `801`**)
 
 - **Network**: Public Bittensor Testnet (`wss://test.finney.opentensor.ai:443`)
-- **Live Pre-Deployment RPC Verification**: Confirmed live block height (`#8,751,220+`), `subnet_registration_cost = 1.000000 tTAO`, and `224` open subnet slots (`800 / 1,024`) via `scripts/verify_testnet_live.py --rpc-health-only` and `scripts/deploy_and_activate.py --dry-run`.
-- **Phase 3 Live NetUID Registration**: Pending faucet funding to isolated Testnet-only coldkey `5F9b3YrqCzRMyfJ8u5mJhNvc2ohbcNsDBMsqTCoPrPyhEfMJ` (stored strictly outside this repository with `chmod 700`). Zero mock or fabricated NetUIDs are emitted; once funded, `scripts/deploy_and_activate.py --execute` registers the live NetUID, runs `start-call`, registers 4 UIDs, submits real `u16` `set_weights`, and `scripts/verify_testnet_live.py --netuid <N>` asserts live on-chain `active` status.
+- **Live Testnet NetUID**: **`801`** (`SubnetLifecycleState.STARTED`, `4` registered active UIDs)
+- **Live Zero-Backend Demo Studio**: `https://jim-wu-coder.github.io/axiomguard-subnet/`
+- **Public Testnet SS58 Addresses** *(keys strictly isolated outside this repository)*:
+  - Owner Coldkey: `5F9b3YrqCzRMyfJ8u5mJhNvc2ohbcNsDBMsqTCoPrPyhEfMJ`
+  - UID `0` (`validator`): `5GePro9gGzRX2ByeBeXhKDpchXcS67SrUaksuvgubEzeWo1Y`
+  - UID `1` (`miner_honest`): `5FRUb48VZ576VQ1RYW3EAPKoPDgYsP8NmRrVcrqF4weCEhRg`
+  - UID `2` (`miner_heuristic`): `5CameLxVkqxjuJ4iUdbCqAtrf6a1MuJAiYdRABsgwcHmqfHF`
+  - UID `3` (`miner_adversary`): `5GmwSiBQxQ6mmB6wg9WVxG47ShwDL4yd9WyMcoh43y7AYp3a`
+
+### Confirmed On-Chain Extrinsic Receipts (Testnet NetUID `801`)
+
+| Step | Extrinsic ID | On-Chain Block Hash | Status |
+|---|---|---|---|
+| `register_subnet` (`NetUID 801`) | `8752192-0007` | `block_hash: 0x0b96f1a75f5cb95c7485b104749fe7444f267a037085e8307463f74b975cc83b` | `ExtrinsicSuccess` |
+| `start_call` (`NetUID 801`) | `8752195-0006` | `block_hash: 0x78d4a7e652f9800d75e52aef03fd0f9f9477588060991eab7975e7ff80141622` | `ExtrinsicSuccess` |
+| `set_hyperparameter` (`commit_reveal_weights_enabled=false`) | `8752198-0006` | `block_hash: 0x1f201e0735b27300bafd8a80101991086501f8eba32607f1b456bbf53a397577` | `ExtrinsicSuccess` |
+| `burned_register` (UID `1` `miner_honest`) | `8752202-0007` | `block_hash: 0x47e9d2859b8f63b13082156ac1a0d6462cb23ac528cf5c91e202c11d5dbbd2c8` | `ExtrinsicSuccess` |
+| `burned_register` (UID `2` `miner_heuristic`) | `8752206-0007` | `block_hash: 0x81d7e40d2cdc703bad00de99705f93ddb9134b9a68e1497dc336e8d52089ceb9` | `ExtrinsicSuccess` |
+| `burned_register` (UID `3` `miner_adversary`) | `8752211-0007` | `block_hash: 0xaa584a42be5a6e85e3b7d4f51fe356a878fa967b4fb8a14a4addbad4d911350f` | `ExtrinsicSuccess` |
+| `add_stake` (`validator`, `1.5 tTAO`) | `8752214-0006` | `block_hash: 0xc2dca85425c28ecbb5302c175b163d65b391310847f1e03b18d466f122635f58` | `ExtrinsicSuccess` |
+| `set_weights` (`uids=[1,2,3]`, `u16=[65535,1225,51]`) | `8752294-0010` | `block_hash: 0x2f01fa275190dcb0bc16b77536f290009bf507abd8ceea28ffc8bc99df585712` | `ExtrinsicSuccess` |
+
+### Judge One-Command Live Verification
+
+```bash
+.venv/bin/python scripts/verify_testnet_live.py --netuid 801
+```
 
 ---
 

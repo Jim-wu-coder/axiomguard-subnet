@@ -1,6 +1,8 @@
 # AxiomGuard — Official Short Pitch & Go-To-Market Summary
 
 **Track**: 2026 Bittensor Global Hackathon — Track 1 (`Build a Subnet`)  
+**Live Bittensor Testnet NetUID**: **`801`** (`wss://test.finney.opentensor.ai:443`, `started`, `4` active UIDs, verified via `scripts/verify_testnet_live.py --netuid 801`)  
+**Live Demo Studio**: `https://jim-wu-coder.github.io/axiomguard-subnet/`  
 **One-Line Pitch**: *AxiomGuard is a Bittensor subnet that turns formal verification of AI-Agent & MCP tool-authorization policies into a sub-2ms verifiable, anti-collusion digital commodity.*
 
 ---
