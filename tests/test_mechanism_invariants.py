@@ -605,3 +605,28 @@ def test_zero_secret_scanner_passes_clean_and_catches_full_2048_bip39(tmp_path: 
     assert len(scan_text("synthetic_hex", "seed = 0x" + "ab" * 32)) >= 1
     (tmp_path / "coldkey").write_text("dummy", encoding="utf-8")
     assert len(scan_repo(tmp_path, scan_git_history=False)) >= 1
+
+
+def test_keepalive_live_uid_score_mapping_and_snapshot_schema() -> None:
+    """Phase 3: Verify keepalive_weights UID mapping and explicit snapshot provenance schema."""
+    from scripts.keepalive_weights import compute_live_uid_scores
+
+    hotkeys = {
+        "validator": "5Val",
+        "miner_honest": "5Hon",
+        "miner_heuristic": "5Heu",
+        "miner_adversary": "5Adv",
+    }
+    hk_to_uid = {"5Val": 0, "5Hon": 1, "5Heu": 2, "5Adv": 3}
+    scores = compute_live_uid_scores(hk_to_uid, hotkeys)
+    assert set(scores.keys()) == {1, 2, 3}
+    assert scores[1] > 0.85
+    assert scores[2] > scores[3] > 0.0
+
+    snap_path = REPO_ROOT / "web" / "verified_testnet_snapshot.json"
+    snap = json.loads(snap_path.read_text(encoding="utf-8"))
+    assert snap["mode"] in ("PRE_DEPLOYMENT_LIVE_RPC", "LIVE_TESTNET_VERIFIED")
+    if snap["mode"] == "LIVE_TESTNET_VERIFIED":
+        assert isinstance(snap["testnet"]["netuid"], int) and snap["testnet"]["netuid"] > 0
+    else:
+        assert snap["testnet"]["netuid"] is None

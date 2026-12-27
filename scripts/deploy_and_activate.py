@@ -43,6 +43,7 @@ from axiomguard.testnet_runner import (
     parse_metagraph_summary,
     submit_validator_weights,
 )
+from scripts.run_matched_acceptance import run_suite
 
 DEFAULT_WALLET_DIR = Path(
     os.environ.get("BT_WALLET_DIR", str(WORKSPACE_ROOT / ".bt_wallets_do_not_commit"))
@@ -133,6 +134,24 @@ def run_dry_run(endpoint: str, wallet_dir: Path, wallet_name: str) -> dict[str, 
     }
 
 
+def compute_next_registration_unlock_block(st: bt.Subtensor) -> dict[str, int]:
+    """Query global NetworkRateLimit and newest NetworkRegisteredAt to find exact unlock block."""
+    cur_block = int(st.block)
+    rate_limit = int(st.query(("SubtensorModule", "NetworkRateLimit")) or 0)
+    reg_map = st.query_map(("SubtensorModule", "NetworkRegisteredAt"))
+    items = list(reg_map.items()) if isinstance(reg_map, dict) else list(reg_map)
+    newest_block = max((int(v) for _, v in items), default=0)
+    unlock_block = newest_block + rate_limit
+    blocks_remaining = max(0, unlock_block - cur_block)
+    return {
+        "current_block": cur_block,
+        "network_rate_limit": rate_limit,
+        "newest_registered_block": newest_block,
+        "unlock_block": unlock_block,
+        "blocks_remaining": blocks_remaining,
+    }
+
+
 def run_execute(
     endpoint: str,
     wallet_dir: Path,
@@ -141,9 +160,11 @@ def run_execute(
     *,
     wait_for_epoch: bool = False,
     wait_epoch_timeout_s: float = 300.0,
+    wait_rate_limit: bool = False,
+    resume_netuid: int | None = None,
 ) -> dict[str, Any]:
     dry = run_dry_run(endpoint, wallet_dir, wallet_name)
-    if not dry["ready_for_execute"]:
+    if resume_netuid is None and not dry["ready_for_execute"]:
         bal = dry["rpc_snapshot"].get("coldkey_balance_ttao", 0.0)
         raise RuntimeError(
             f"Insufficient Testnet balance ({bal:.6f} tTAO < {MIN_REQUIRED_TTAO:.2f} tTAO). "
@@ -155,7 +176,7 @@ def run_execute(
         "executed_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "endpoint": endpoint,
         "status": "IN_PROGRESS",
-        "netuid": None,
+        "netuid": resume_netuid,
         "wallet_public": pub,
         "receipts": [],
         "subnet_post_deploy": None,
@@ -167,16 +188,30 @@ def run_execute(
     try:
         val_wallet = bt.Wallet(name=wallet_name, hotkey="validator", path=str(wallet_dir))
 
-        # 1. Register Subnet (event-derived netuid from reg_res.data)
-        reg_res = st.execute(bt.RegisterSubnet(hotkey_ss58=pub["hotkeys_ss58"]["validator"]), val_wallet)
-        reg_res.raise_for_failure()
-        raw_netuid = (reg_res.data or {}).get("netuid")
-        if raw_netuid is None:
-            raise RuntimeError(f"RegisterSubnet succeeded but reg_res.data['netuid'] missing: {reg_res!r}")
-        netuid = int(raw_netuid)
-        final_receipt["netuid"] = netuid
-        final_receipt["receipts"].append(_extrinsic_receipt("register_subnet", reg_res, netuid=netuid))
-        _flush_receipt(receipt_path, final_receipt)
+        if resume_netuid is not None:
+            netuid = int(resume_netuid)
+        else:
+            rl_info = compute_next_registration_unlock_block(st)
+            final_receipt["rate_limit_check"] = rl_info
+            if rl_info["blocks_remaining"] > 0:
+                if not wait_rate_limit:
+                    raise RuntimeError(
+                        f"Global NetworkRateLimit active: {rl_info['blocks_remaining']} blocks remaining "
+                        f"until exact unlock block {rl_info['unlock_block']} (current {rl_info['current_block']}). "
+                        f"Re-run with --wait-rate-limit to fire automatically at block {rl_info['unlock_block']}."
+                    )
+                st.wait_for_block(rl_info["unlock_block"])
+
+            # 1. Register Subnet (event-derived netuid from reg_res.data)
+            reg_res = st.execute(bt.RegisterSubnet(hotkey_ss58=pub["hotkeys_ss58"]["validator"]), val_wallet)
+            reg_res.raise_for_failure()
+            raw_netuid = (reg_res.data or {}).get("netuid")
+            if raw_netuid is None:
+                raise RuntimeError(f"RegisterSubnet succeeded but reg_res.data['netuid'] missing: {reg_res!r}")
+            netuid = int(raw_netuid)
+            final_receipt["netuid"] = netuid
+            final_receipt["receipts"].append(_extrinsic_receipt("register_subnet", reg_res, netuid=netuid))
+            _flush_receipt(receipt_path, final_receipt)
 
         # 2. Start Call
         start_res = st.execute(bt.StartCall(netuid=netuid), val_wallet)
@@ -199,25 +234,71 @@ def run_execute(
         )
         _flush_receipt(receipt_path, final_receipt)
 
-        # 4. Burned Register 3 miner hotkeys
-        for hk in HOTKEY_ROLES[1:]:
+        # 4. Burned Register remaining miner hotkeys (skip any already registered on netuid)
+        mg_before_reg = st.read("metagraph", netuid=netuid)
+        existing_hks = set(mg_before_reg.get("hotkeys", []) if isinstance(mg_before_reg, dict) else [])
+        for hk in HOTKEY_ROLES:
+            hk_addr = pub["hotkeys_ss58"][hk]
+            if hk_addr in existing_hks:
+                continue
             w = bt.Wallet(name=wallet_name, hotkey=hk, path=str(wallet_dir))
-            br = st.execute(bt.BurnedRegister(netuid=netuid, hotkey_ss58=pub["hotkeys_ss58"][hk]), w)
+            br = st.execute(bt.BurnedRegister(netuid=netuid, hotkey_ss58=hk_addr), w)
             br.raise_for_failure()
             final_receipt["receipts"].append(
                 _extrinsic_receipt(
                     f"burned_register:{hk}",
                     br,
                     netuid=netuid,
-                    hotkey_ss58=pub["hotkeys_ss58"][hk],
+                    hotkey_ss58=hk_addr,
                 )
             )
+            existing_hks.add(hk_addr)
             _flush_receipt(receipt_path, final_receipt)
 
-        # 5. Submit initial verified u16 weights (raw_u16=False on Yuma subnet)
+        # 5. Stake 1.5 free Testnet tTAO onto validator hotkey so it holds validator permit on netuid
+        val_hk = pub["hotkeys_ss58"]["validator"]
+        stake_res = st.execute(
+            bt.AddStake(
+                hotkey_ss58=val_hk,
+                netuid=netuid,
+                amount_tao=bt.tao(1.5),
+                slippage_protection=False,
+            ),
+            val_wallet,
+        )
+        stake_res.raise_for_failure()
+        final_receipt["receipts"].append(
+            _extrinsic_receipt(
+                "add_stake:validator:1.5_tTAO",
+                stake_res,
+                netuid=netuid,
+                hotkey_ss58=val_hk,
+            )
+        )
+        _flush_receipt(receipt_path, final_receipt)
+
+        # 6. Resolve live UID mapping from metagraph & run real AxiomGuardMechanism scoring round
+        mg_reg = st.read("metagraph", netuid=netuid)
+        hk_list = list(mg_reg.get("hotkeys", []) if isinstance(mg_reg, dict) else [])
+        hk_to_uid = {addr: idx for idx, addr in enumerate(hk_list)}
+        final_receipt["uid_map"] = {role: hk_to_uid.get(pub["hotkeys_ss58"][role]) for role in HOTKEY_ROLES}
+
+        suite_res = run_suite()
+        ag = suite_res["axiomguard_candidate"]
+        uid_scores: dict[int, float] = {}
+        role_score_map = {
+            "miner_honest": float(ag["honest_share_pct"]) / 100.0,
+            "miner_heuristic": float(ag["heuristic_share_pct"]) / 100.0,
+            "miner_adversary": max(0.0007, float(ag["canary_spammer_share_pct"]) / 100.0),
+        }
+        for role, score in role_score_map.items():
+            uid = hk_to_uid.get(pub["hotkeys_ss58"][role])
+            if uid is not None:
+                uid_scores[uid] = score
+
         w_res = submit_validator_weights(
             netuid=netuid,
-            uid_scores={1: 0.94, 2: 0.05, 3: 0.01},
+            uid_scores=uid_scores,
             wallet=val_wallet,
             endpoint=endpoint,
             use_commit_reveal=False,
@@ -226,7 +307,7 @@ def run_execute(
         final_receipt["receipts"].append({"step": "set_weights", **w_res})
         _flush_receipt(receipt_path, final_receipt)
 
-        # 6. Inspect epoch status (and optionally wait for first epoch step)
+        # 7. Inspect live post-deploy metagraph, weights, and remaining balance
         mg = st.read("metagraph", netuid=netuid)
         state = st.read("subnet_state", netuid=netuid)
         weights_matrix = st.read("weights", netuid=netuid, mechid=0)
@@ -239,6 +320,9 @@ def run_execute(
             weights_matrix = st.read("weights", netuid=netuid, mechid=0)
             summary = parse_metagraph_summary(mg, state, weights_matrix, netuid)
 
+        rem_bal = st.read("balance", coldkey_ss58=pub["coldkey_ss58"])
+        final_receipt["remaining_coldkey_balance_ttao"] = _balance_to_tao(rem_bal)
+        final_receipt["onchain_weights"] = weights_matrix
         final_receipt["subnet_post_deploy"] = summary
         final_receipt["status"] = "COMPLETED"
         return final_receipt
@@ -258,6 +342,8 @@ def main() -> int:
     mode.add_argument("--execute", action="store_true", help="Execute live Testnet deployment (requires funded tTAO).")
     parser.add_argument("--wait-for-epoch", action="store_true", help="Wait for first epoch step after set_weights.")
     parser.add_argument("--wait-epoch-timeout", type=float, default=300.0, help="Max seconds to wait for epoch.")
+    parser.add_argument("--wait-rate-limit", action="store_true", help="Wait natively until exact NetworkRateLimit unlock block.")
+    parser.add_argument("--resume-netuid", type=int, default=None, help="Resume post-registration steps on an existing NetUID.")
     parser.add_argument("--endpoint", default=DEFAULT_TESTNET_ENDPOINT)
     parser.add_argument("--wallet-dir", type=Path, default=DEFAULT_WALLET_DIR)
     parser.add_argument("--wallet-name", default="axiomguard_owner")
@@ -276,6 +362,8 @@ def main() -> int:
             args.receipt_path,
             wait_for_epoch=args.wait_for_epoch,
             wait_epoch_timeout_s=args.wait_epoch_timeout,
+            wait_rate_limit=args.wait_rate_limit,
+            resume_netuid=args.resume_netuid,
         )
     else:
         result = run_dry_run(args.endpoint, args.wallet_dir, args.wallet_name)
