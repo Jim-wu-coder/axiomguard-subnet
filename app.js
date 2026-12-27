@@ -151,12 +151,22 @@
     renderComparisonBarSvg(el("telemetry-bar-svg"), rows);
 
     const ck = t.coldkey_ss58 || "Pending";
+    const receipts = Array.isArray(t.tx_receipts) ? t.tx_receipts : [];
+    const regTx = receipts.find((r) => r.step === "register_subnet");
+    const wtTx = receipts.find((r) => r.step === "set_weights");
+    const netuidLabel = t.netuid
+      ? `#${t.netuid} (LIVE · ${regTx && regTx.extrinsic_id ? "tx " + regTx.extrinsic_id : "Started"})`
+      : "Pending Phase 3 NetUID unlock (zero mock)";
+    const weightTxLabel = wtTx && wtTx.extrinsic_id
+      ? `tx ${wtTx.extrinsic_id} (${(wtTx.u16_weights || []).join("/")})`
+      : `${ag.plagiarism_blocks ?? 14} blocked · ${Number(ag.canary_spammer_slashed_pct ?? 0).toFixed(2)}% slashed`;
+
     const chainRows = [
       ["Network Endpoint", t.endpoint || "wss://test.finney.opentensor.ai:443"],
-      ["Subnet NetUID", t.netuid ? `#${t.netuid} (Active)` : "Pending Phase 3 faucet funding (zero mock)"],
+      ["Subnet NetUID", netuidLabel],
       ["Owner Coldkey SS58", ck.length > 26 ? `${ck.slice(0, 14)}...${ck.slice(-10)}` : ck],
       ["Yuma Honest Share (κ=0.5)", `${Number(ag.yuma_consensus_honest_pct ?? 0).toFixed(2)}% (with 20% copier stake)`],
-      ["Plagiarism Blocks / Slash", `${ag.plagiarism_blocks ?? 14} blocked · ${Number(ag.canary_spammer_slashed_pct ?? 0).toFixed(2)}% slashed`],
+      [wtTx && wtTx.extrinsic_id ? "On-Chain SetWeights" : "Plagiarism Blocks / Slash", weightTxLabel],
     ];
     el("telemetry-chain-tbody").innerHTML = chainRows
       .map(([k, v]) => `<tr><td class="small-muted">${escapeHtml(k)}</td><td class="num mono">${escapeHtml(v)}</td></tr>`)
