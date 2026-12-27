@@ -297,12 +297,12 @@ def test_p0_2_p0_3_p0_4_metagraph_dict_started_lifecycle_and_pre_epoch_diagnosti
         "blocks_since_last_step": 50,
         "commit_reveal_weights_enabled": False,
     }
-    weights_dict = {0: {1: 0.94, 2: 0.06}}
-    summary = parse_metagraph_summary(mg_active, bt.SubnetLifecycleState.STARTED, weights_dict, netuid=798)
+    weights_dict = {0: {1: 0.94, 2: 0.05, 3: 0.01}}
+    summary = parse_metagraph_summary(mg_active, bt.SubnetLifecycleState.STARTED, weights_dict, netuid=801)
     assert summary["lifecycle_state"] == "started"
     assert summary["uid_count"] == 4
     assert summary["active_uid_count"] == 4
-    assert summary["non_zero_u16_weight_edges"] == 2
+    assert summary["non_zero_u16_weight_edges"] == 3
     assert summary["pre_first_epoch"] is False
 
     verdict = evaluate_live_assertions(
@@ -311,6 +311,17 @@ def test_p0_2_p0_3_p0_4_metagraph_dict_started_lifecycle_and_pre_epoch_diagnosti
     )
     assert verdict["ok"] is True
     assert verdict["subnet_is_active"] is True
+
+    # Fewer than 3 edges MUST fail default tightened 4/4/3 assertions
+    summary_2edges = parse_metagraph_summary(
+        mg_active, bt.SubnetLifecycleState.STARTED, {0: {1: 0.94, 2: 0.06}}, netuid=801
+    )
+    verdict_2edges = evaluate_live_assertions(
+        {"block_height": 8751350, "subnet_lock_cost_ttao": 1.0, "subnet": summary_2edges},
+        rpc_health_only=False,
+    )
+    assert verdict_2edges["ok"] is False
+    assert any("non_zero_u16_weight_edges" in e for e in verdict_2edges["errors"])
 
     # Pre-first-epoch honest reporting (must fail honestly with clear pre_first_epoch diagnostic)
     mg_pre = {
@@ -542,9 +553,12 @@ def test_js_vs_python_mechanism_and_tab1_tab2_exact_parity() -> None:
 
     py_suite = run_suite()
     js_engine = REPO_ROOT / "web" / "mechanism_engine.js"
+    profile_json = json.dumps(py_suite["interactive_policy_profile"])
     js_script = (
         f"const E = require({json.dumps(str(js_engine))});"
-        "const sim = E.simulateInteractiveRound({sybilCount: 5, canaryFps: 4});"
+        f"const profile = {profile_json};"
+        "const sim = E.simulateInteractiveRound({sybilCount: 5, canaryFps: 4, policyProfile: profile});"
+        "const missing = E.simulateInteractiveRound({sybilCount: 5, canaryFps: 4});"
         "const out = {"
         "  sybil5_per: E.sybilPerHotkeyMultiplier(5, 1.5),"
         "  sybil5_tot: E.sybilCoalitionTotalPayout(5, 1.5),"
@@ -554,12 +568,19 @@ def test_js_vs_python_mechanism_and_tab1_tab2_exact_parity() -> None:
         "  pareto: E.paretoQualityScore(3, 2, 3, 1, 2.0, 2.5),"
         "  u16: E.quantizeWeightsU16({a: 10.0, b: 2.5, c: 0.0}),"
         "  audit: E.auditValidatorWeightCopy('v_copy', [0.8, 0.2, 0.0], [0.8, 0.2, 0.0], 0.25),"
-        "  sim: sim"
+        "  sim: sim,"
+        "  missing: missing"
         "};"
         "console.log(JSON.stringify(out));"
     )
     proc = subprocess.run([node, "-e", js_script], capture_output=True, text=True, check=True)
     js_out = json.loads(proc.stdout)
+
+    # P1-2: Missing policyProfile must explicitly fail rather than silently substituting a default
+    assert js_out["missing"]["error"] == "MISSING_POLICY_PROFILE"
+    assert js_out["missing"]["explicit_fallback_used"] is True
+    assert js_out["sim"]["error"] is None
+    assert js_out["sim"]["explicit_fallback_used"] is False
 
     assert math.isclose(js_out["sybil5_per"], sybil_per_hotkey_multiplier(5, 1.5), rel_tol=1e-9)
     assert math.isclose(js_out["sybil5_tot"], sybil_coalition_total_payout(5, 1.5), rel_tol=1e-9)
@@ -607,9 +628,14 @@ def test_zero_secret_scanner_passes_clean_and_catches_full_2048_bip39(tmp_path: 
     assert len(scan_repo(tmp_path, scan_git_history=False)) >= 1
 
 
-def test_keepalive_live_uid_score_mapping_and_snapshot_schema() -> None:
-    """Phase 3: Verify keepalive_weights UID mapping and explicit snapshot provenance schema."""
-    from scripts.keepalive_weights import compute_live_uid_scores
+def test_keepalive_live_uid_score_mapping_and_snapshot_schema(tmp_path: Path) -> None:
+    """P1-1 & P1-2: Exact 4-UID mapping, strict dry-run/post-read evaluation, and non-fake ACTIVE snapshot export."""
+    from axiomguard.testnet_runner import export_verified_snapshot
+    from scripts.keepalive_weights import (
+        compute_live_uid_scores,
+        evaluate_keepalive_outcome,
+        verify_exact_4_uid_mapping,
+    )
 
     hotkeys = {
         "validator": "5Val",
@@ -618,15 +644,82 @@ def test_keepalive_live_uid_score_mapping_and_snapshot_schema() -> None:
         "miner_adversary": "5Adv",
     }
     hk_to_uid = {"5Val": 0, "5Hon": 1, "5Heu": 2, "5Adv": 3}
+    ok_map, role_uids, errs = verify_exact_4_uid_mapping(hk_to_uid, hotkeys)
+    assert ok_map is True and errs == [] and role_uids == {"validator": 0, "miner_honest": 1, "miner_heuristic": 2, "miner_adversary": 3}
+
+    # Missing 1 hotkey (only 2 miners) must fail exact 4-UID check
+    ok_partial, _, partial_errs = verify_exact_4_uid_mapping({"5Val": 0, "5Hon": 1, "5Heu": 2}, hotkeys)
+    assert ok_partial is False and len(partial_errs) >= 1
+
     scores = compute_live_uid_scores(hk_to_uid, hotkeys)
     assert set(scores.keys()) == {1, 2, 3}
     assert scores[1] > 0.85
     assert scores[2] > scores[3] > 0.0
 
+    # P1-1: dry-run MUST fail if plan_ok=False
+    base_summary = {
+        "lifecycle_state": "started",
+        "uid_count": 4,
+        "active_uid_count": 4,
+        "stale_uids": [],
+        "approaching_cutoff_uids": [],
+        "activity_cutoff": 5000,
+        "validator_permit": [False, False, False, False],
+        "pre_first_epoch": True,
+        "raw_uid0_weights": [[1, 65535], [2, 1225], [3, 51]],
+    }
+    bad_dry = evaluate_keepalive_outcome(
+        dry_run=True,
+        mapping_ok=True,
+        mapping_errors=[],
+        weight_submission={"plan_ok": False, "violations": ["rate_limit"]},
+        summary=base_summary,
+        expected_uids=[1, 2, 3],
+        expected_u16_weights=[65535, 1225, 51],
+    )
+    assert bad_dry["ok"] is False
+
+    # P1-1: live post-read MUST fail if raw_uid0_weights disagrees with submitted weights
+    bad_post = evaluate_keepalive_outcome(
+        dry_run=False,
+        mapping_ok=True,
+        mapping_errors=[],
+        weight_submission={"success": True},
+        summary={**base_summary, "raw_uid0_weights": [[1, 100]]},
+        expected_uids=[1, 2, 3],
+        expected_u16_weights=[65535, 1225, 51],
+    )
+    assert bad_post["ok"] is False
+
+    # P1-1: stale UIDs past activity_cutoff must trigger stale_alert and fail ok
+    stale_out = evaluate_keepalive_outcome(
+        dry_run=True,
+        mapping_ok=True,
+        mapping_errors=[],
+        weight_submission={"plan_ok": True},
+        summary={**base_summary, "stale_uids": [1, 2, 3]},
+        expected_uids=[1, 2, 3],
+        expected_u16_weights=[65535, 1225, 51],
+    )
+    assert stale_out["ok"] is False and stale_out["stale_alert"] is True
+
+    # P1-2: export_verified_snapshot must NEVER mark a non-started subnet ACTIVE just because netuid > 0
+    inactive_snap = export_verified_snapshot(
+        tmp_path / "snap.json",
+        rpc_snapshot={"block_height": 8752364, "subnet": {"lifecycle_state": "registered"}},
+        acceptance_results={},
+        netuid=801,
+    )
+    assert inactive_snap["testnet"]["subnet_status"] == "INACTIVE"
+    assert inactive_snap["mode"] == "PRE_DEPLOYMENT_LIVE_RPC"
+
+    # Real repo snapshot schema check
     snap_path = REPO_ROOT / "web" / "verified_testnet_snapshot.json"
     snap = json.loads(snap_path.read_text(encoding="utf-8"))
     assert snap["mode"] in ("PRE_DEPLOYMENT_LIVE_RPC", "LIVE_TESTNET_VERIFIED")
     if snap["mode"] == "LIVE_TESTNET_VERIFIED":
         assert isinstance(snap["testnet"]["netuid"], int) and snap["testnet"]["netuid"] > 0
+        assert snap["testnet"]["subnet_status"] == "ACTIVE"
+        assert snap["testnet"]["lifecycle_state"] == "started"
     else:
-        assert snap["testnet"]["netuid"] is None
+        assert snap["testnet"]["subnet_status"] != "ACTIVE"

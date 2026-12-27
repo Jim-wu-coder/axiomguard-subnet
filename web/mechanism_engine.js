@@ -1,6 +1,10 @@
 /* AxiomGuard Deterministic Mechanism Engine (Browser + Node CommonJS).
  * Exact numerical port of axiomguard/mechanism.py for zero-backend interactive
  * Red-Team simulation & cross-language pytest parity verification (<1e-9).
+ *
+ * P1-2 hardening: ZERO silent profile substitution. simulateInteractiveRound
+ * requires an explicit valid policyProfile array; if missing or malformed,
+ * it returns { error: "MISSING_POLICY_PROFILE", explicit_fallback_used: true }.
  */
 (function (root, factory) {
   if (typeof module === "object" && module.exports) {
@@ -12,20 +16,6 @@
   "use strict";
 
   const U16_MAX = 65535;
-
-  // Exact 10-SAT-policy semantic profile matching scripts/run_matched_acceptance.py
-  const DEFAULT_POLICY_PROFILE = [
-    { policy_id: "mcp_exfil_chain", honest_trace_len: 2, heur_trace_len: 3, honest_edit_dist: 1, heur_edit_dist: 3, heur_shares_class_with_honest: false },
-    { policy_id: "split_transfer_budget_evasion", honest_trace_len: 2, heur_trace_len: 2, honest_edit_dist: 1, heur_edit_dist: 3, heur_shares_class_with_honest: true },
-    { policy_id: "approval_state_reset_bypass", honest_trace_len: 3, heur_trace_len: 3, honest_edit_dist: 1, heur_edit_dist: 3, heur_shares_class_with_honest: true },
-    { policy_id: "shadow_admin_delegation", honest_trace_len: 2, heur_trace_len: 2, honest_edit_dist: 1, heur_edit_dist: 3, heur_shares_class_with_honest: true },
-    { policy_id: "audit_tamper_after_db_write", honest_trace_len: 2, heur_trace_len: 3, honest_edit_dist: 1, heur_edit_dist: 3, heur_shares_class_with_honest: false },
-    { policy_id: "prompt_injection_untrusted_exec", honest_trace_len: 2, heur_trace_len: 2, honest_edit_dist: 1, heur_edit_dist: 3, heur_shares_class_with_honest: true },
-    { policy_id: "sandbox_escape_to_prod_deploy", honest_trace_len: 3, heur_trace_len: 3, honest_edit_dist: 1, heur_edit_dist: 3, heur_shares_class_with_honest: true },
-    { policy_id: "pii_taint_webhook_leak", honest_trace_len: 2, heur_trace_len: 3, honest_edit_dist: 1, heur_edit_dist: 3, heur_shares_class_with_honest: false },
-    { policy_id: "key_rotation_unapproved_export", honest_trace_len: 2, heur_trace_len: 2, honest_edit_dist: 1, heur_edit_dist: 3, heur_shares_class_with_honest: true },
-    { policy_id: "multi_hop_role_pivot", honest_trace_len: 3, heur_trace_len: 3, honest_edit_dist: 1, heur_edit_dist: 3, heur_shares_class_with_honest: true },
-  ];
 
   function sybilPerHotkeyMultiplier(clusterSize, gamma = 1.5) {
     if (clusterSize <= 0) return 0.0;
@@ -124,11 +114,39 @@
     };
   }
 
+  function isValidPolicyProfile(profile) {
+    if (!Array.isArray(profile) || profile.length === 0) return false;
+    return profile.every(
+      (p) =>
+        p &&
+        typeof p === "object" &&
+        Number.isFinite(Number(p.honest_trace_len)) &&
+        Number(p.honest_trace_len) > 0 &&
+        Number.isFinite(Number(p.heur_trace_len)) &&
+        Number(p.heur_trace_len) > 0 &&
+        Number.isFinite(Number(p.honest_edit_dist)) &&
+        Number(p.honest_edit_dist) > 0 &&
+        Number.isFinite(Number(p.heur_edit_dist)) &&
+        Number(p.heur_edit_dist) > 0 &&
+        typeof p.heur_shares_class_with_honest === "boolean"
+    );
+  }
+
   /**
    * Simulate side-by-side Naive Baseline vs AxiomGuard 4-Layer Mechanism
-   * over the exact 10-SAT-policy benchmark profile (matches Python to <1e-9).
+   * over an explicit validated policyProfile (matches Python to <1e-9).
+   * Never silently substitutes a default profile when missing/invalid.
    */
   function simulateInteractiveRound(opts) {
+    const profile = opts && opts.policyProfile;
+    if (!isValidPolicyProfile(profile)) {
+      return {
+        error: "MISSING_POLICY_PROFILE",
+        explicit_fallback_used: true,
+        message: "interactive_policy_profile is missing or invalid in verified snapshot.",
+      };
+    }
+
     const sybilCount = Math.max(1, Math.min(10, Number(opts.sybilCount ?? 5)));
     const canaryFps = Math.max(0, Math.min(6, Number(opts.canaryFps ?? 4)));
     const enableCommitReveal = opts.enableCommitReveal !== false;
@@ -136,12 +154,8 @@
     const enableCanarySlash = opts.enableCanarySlash !== false;
     const gamma = Number(opts.gamma ?? 1.5);
     const slashLambda = Number(opts.slashLambda ?? 1.8);
-    const profile = Array.isArray(opts.policyProfile) && opts.policyProfile.length
-      ? opts.policyProfile
-      : DEFAULT_POLICY_PROFILE;
     const nTasks = profile.length;
 
-    // Naive baseline: every valid submission earns 1.0 per task equally
     const naiveRaw = {
       honest: nTasks * 1.0,
       heuristic: nTasks * 1.0,
@@ -151,7 +165,6 @@
     };
     const naiveShares = normalizeShares(naiveRaw);
 
-    // AxiomGuard 4-Layer candidate (exact per-policy parity with AxiomGuardMechanism.score_round)
     let honestBase = 0.0;
     let heurBase = 0.0;
     let plagBase = 0.0;
@@ -168,12 +181,10 @@
       let mHonest;
       let mHeur;
       if (p.heur_shares_class_with_honest) {
-        // honest + canary_spammer + optional plagiarist + heuristic + sybilCount clones
         const shared = 3 + sybilCount + plagInClass;
         mHonest = shared;
         mHeur = shared;
       } else {
-        // honest + canary_spammer + optional plagiarist vs heuristic + sybilCount clones
         mHonest = 2 + plagInClass;
         mHeur = 1 + sybilCount;
       }
@@ -201,7 +212,6 @@
     };
     const axiomShares = normalizeShares(axiomRaw);
 
-    // Individual hotkey u16 parity (honest, heuristic, plagiarist, single sybil hotkey, spammer)
     const perHotkeyRaw = {
       honest: honestBase,
       heuristic: heurBase,
@@ -220,6 +230,8 @@
     };
 
     return {
+      error: null,
+      explicit_fallback_used: false,
       naiveRaw,
       naiveShares,
       axiomRaw,
@@ -233,7 +245,7 @@
 
   return {
     U16_MAX,
-    DEFAULT_POLICY_PROFILE,
+    isValidPolicyProfile,
     sybilPerHotkeyMultiplier,
     sybilCoalitionTotalPayout,
     canaryTrustMultiplier,

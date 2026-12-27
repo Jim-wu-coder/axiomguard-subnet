@@ -3,13 +3,13 @@
 Connects to live public Bittensor Testnet (wss://test.finney.opentensor.ai:443)
 using bittensor==11.3.17 for:
 1. Read-only chain health, lock cost, open subnet slots, and coldkey balance checks.
-2. Live metagraph (dict/Mapping) & SubnetLifecycleState ('started') verification.
+2. Live metagraph (dict/Mapping), SubnetLifecycleState ('started'), per-UID LastUpdate
+   age vs activity_cutoff, validator_permit, and raw weight row verification.
 3. Real validator scoring round + v11 SetWeights / CommitWeights (raw_u16=False on
    Yuma subnets, calling ExtrinsicResult.raise_for_failure() and recording real
    extrinsic_id, explorer_url, and block_hash).
-4. Exporting web/verified_testnet_snapshot.json with explicit provenance mode
-   ("PRE_DEPLOYMENT_LIVE_RPC" before Phase 3 NetUID registration, upgrading cleanly
-   to "LIVE_TESTNET_VERIFIED" once NetUID is registered — never fabricating a NetUID).
+4. Exporting web/verified_testnet_snapshot.json with strict provenance derived ONLY
+   from verified on-chain lifecycle_state (never inferring ACTIVE solely from netuid > 0).
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ import bittensor as bt
 from axiomguard.mechanism import U16_MAX, quantize_weights_u16
 
 DEFAULT_TESTNET_ENDPOINT = "wss://test.finney.opentensor.ai:443"
+ACTIVE_LIFECYCLE_STATES = frozenset({"started", "subnetlifecyclestate.started", "active"})
 
 
 def _balance_to_tao(bal: Any) -> float:
@@ -33,6 +34,12 @@ def _balance_to_tao(bal: Any) -> float:
 
 def _balance_to_rao(bal: Any) -> int:
     return int(bal.rao) if hasattr(bal, "rao") else int(round(float(bal) * 1_000_000_000))
+
+
+def is_lifecycle_active(lifecycle_state: Any) -> bool:
+    """Return True strictly when verified on-chain lifecycle_state is started/active."""
+    val = str(getattr(lifecycle_state, "value", lifecycle_state or "")).strip().lower()
+    return val in ACTIVE_LIFECYCLE_STATES
 
 
 def _count_nonzero_weight_edges(weights_matrix: Any) -> int:
@@ -53,46 +60,90 @@ def _count_nonzero_weight_edges(weights_matrix: Any) -> int:
     return edges
 
 
-def parse_metagraph_summary(mg: Any, state: Any, weights_matrix: Any, netuid: int) -> dict[str, Any]:
-    """Parse bittensor==11.3.17 metagraph (dict/Mapping or object), SubnetLifecycleState, and weights."""
+def parse_metagraph_summary(
+    mg: Any,
+    state: Any,
+    weights_matrix: Any,
+    netuid: int,
+    *,
+    current_block: int | None = None,
+    raw_uid0_weights: Sequence[tuple[int, int]] | None = None,
+) -> dict[str, Any]:
+    """Parse bittensor==11.3.17 metagraph, SubnetLifecycleState, per-UID LastUpdate ages, and weights."""
     state_val = str(getattr(state, "value", str(state)))
 
     if isinstance(mg, Mapping):
         hotkeys = list(mg.get("hotkeys") or [])
-        active_vec = list(mg.get("active") or [])
+        active_vec = [bool(a) for a in (mg.get("active") or [])]
+        validator_permit = [bool(p) for p in (mg.get("validator_permit") or [])]
+        last_update = [int(u) for u in (mg.get("last_update") or [])]
         uid_count = int(mg.get("num_uids", len(hotkeys)))
-        active_count = sum(1 for a in active_vec if bool(a))
+        active_count = sum(1 for a in active_vec if a)
         last_step = int(mg.get("last_step", 0))
         reg_block = int(mg.get("network_registered_at", 0))
         tempo = int(mg.get("tempo", 360))
+        activity_cutoff = int(mg.get("activity_cutoff", 5000))
+        weights_rate_limit = int(mg.get("weights_rate_limit", 100))
         blocks_since_last_step = int(mg.get("blocks_since_last_step", 0))
         commit_reveal_enabled = bool(mg.get("commit_reveal_weights_enabled", False))
+        block_ref = int(current_block if current_block is not None else mg.get("block", 0))
         pre_first_epoch = (reg_block > 0) and (last_step < reg_block)
     else:
         neurons = getattr(mg, "neurons", []) or []
+        hotkeys = [str(getattr(n, "hotkey", "")) for n in neurons]
+        active_vec = [bool(getattr(n, "active", False)) for n in neurons]
+        validator_permit = [bool(getattr(n, "validator_permit", False)) for n in neurons]
+        last_update = [int(getattr(n, "last_update", 0)) for n in neurons]
         uid_count = len(neurons)
-        active_count = sum(1 for n in neurons if getattr(n, "active", False))
+        active_count = sum(1 for a in active_vec if a)
         last_step = int(getattr(mg, "last_step", 0))
         reg_block = int(getattr(mg, "network_registered_at", 0))
         tempo = int(getattr(mg, "tempo", 360))
+        activity_cutoff = int(getattr(mg, "activity_cutoff", 5000))
+        weights_rate_limit = int(getattr(mg, "weights_rate_limit", 100))
         blocks_since_last_step = int(getattr(mg, "blocks_since_last_step", 0))
         commit_reveal_enabled = bool(getattr(mg, "commit_reveal_weights_enabled", False))
+        block_ref = int(current_block if current_block is not None else getattr(mg, "block", 0))
         pre_first_epoch = (reg_block > 0) and (last_step < reg_block)
 
-    return {
+    per_uid_update_age = [
+        max(0, block_ref - lu) if block_ref > 0 else 0 for lu in last_update
+    ]
+    stale_uids = [
+        uid for uid, age in enumerate(per_uid_update_age) if activity_cutoff > 0 and age >= activity_cutoff
+    ]
+    approaching_cutoff_uids = [
+        uid
+        for uid, age in enumerate(per_uid_update_age)
+        if activity_cutoff > 0 and age >= int(activity_cutoff * 0.75) and age < activity_cutoff
+    ]
+
+    summary: dict[str, Any] = {
         "netuid": netuid,
         "lifecycle_state": state_val,
+        "subnet_is_active": is_lifecycle_active(state_val),
         "uid_count": uid_count,
         "active_uid_count": active_count,
+        "active_vector": active_vec,
+        "validator_permit": validator_permit,
+        "last_update": last_update,
+        "per_uid_update_age_blocks": per_uid_update_age,
+        "activity_cutoff": activity_cutoff,
+        "weights_rate_limit": weights_rate_limit,
+        "stale_uids": stale_uids,
+        "approaching_cutoff_uids": approaching_cutoff_uids,
         "non_zero_u16_weight_edges": _count_nonzero_weight_edges(weights_matrix),
         "tempo": tempo,
         "last_step": last_step,
         "network_registered_at": reg_block,
         "blocks_since_last_step": blocks_since_last_step,
-        "blocks_until_next_epoch": max(0, tempo - blocks_since_last_step),
+        "blocks_until_next_epoch": max(0, tempo - blocks_since_last_step) if not pre_first_epoch else None,
         "commit_reveal_weights_enabled": commit_reveal_enabled,
         "pre_first_epoch": pre_first_epoch,
     }
+    if raw_uid0_weights is not None:
+        summary["raw_uid0_weights"] = [[int(u), int(w)] for u, w in raw_uid0_weights]
+    return summary
 
 
 def inspect_testnet_readonly(
@@ -132,7 +183,21 @@ def inspect_testnet_readonly(
             mg = st.read("metagraph", netuid=netuid)
             state = st.read("subnet_state", netuid=netuid)
             weights_matrix = st.read("weights", netuid=netuid, mechid=0)
-            result["subnet"] = parse_metagraph_summary(mg, state, weights_matrix, netuid)
+            raw_row_0 = None
+            try:
+                raw_q = st.query(("SubtensorModule", "Weights"), [netuid, 0])
+                if isinstance(raw_q, Sequence):
+                    raw_row_0 = [(int(pair[0]), int(pair[1])) for pair in raw_q]
+            except Exception:
+                raw_row_0 = None
+            result["subnet"] = parse_metagraph_summary(
+                mg,
+                state,
+                weights_matrix,
+                netuid,
+                current_block=block_height,
+                raw_uid0_weights=raw_row_0,
+            )
 
         return result
     finally:
@@ -156,12 +221,7 @@ def build_weight_intent(
     *,
     use_commit_reveal: bool = False,
 ) -> tuple[Any, list[int], list[float], list[int]]:
-    """Construct Bittensor v11 SetWeights / CommitWeights intent with raw_u16=False (Yuma-safe).
-
-    Passing raw_u16=False avoids _ensure_raw_null() (which rejects Yuma subnets),
-    while bittensor.intents.weights.normalize applies identical max-normalized u16
-    scaling (0..65535) on-chain.
-    """
+    """Construct Bittensor v11 SetWeights / CommitWeights intent with raw_u16=False (Yuma-safe)."""
     uids, u16_weights = prepare_u16_weight_payload(uid_scores)
     float_weights = [max(0.0, float(uid_scores[u])) for u in uids]
     intent: Any = (
@@ -234,30 +294,48 @@ def export_verified_snapshot(
     public_addresses: Mapping[str, Any] | None = None,
     tx_receipts: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Write web/verified_testnet_snapshot.json with strict explicit provenance labels."""
-    is_live_deployed = netuid is not None and netuid > 0
-    mode = "LIVE_TESTNET_VERIFIED" if is_live_deployed else "PRE_DEPLOYMENT_LIVE_RPC"
+    """Write web/verified_testnet_snapshot.json deriving subnet_status strictly from lifecycle_state."""
+    subnet_obs = rpc_snapshot.get("subnet") if isinstance(rpc_snapshot.get("subnet"), Mapping) else None
+    lifecycle_state = subnet_obs.get("lifecycle_state") if subnet_obs else None
+    verified_active = (
+        netuid is not None
+        and netuid > 0
+        and subnet_obs is not None
+        and is_lifecycle_active(lifecycle_state)
+    )
+    mode = "LIVE_TESTNET_VERIFIED" if verified_active else "PRE_DEPLOYMENT_LIVE_RPC"
+    if verified_active:
+        subnet_status = "ACTIVE"
+    elif netuid is not None and netuid > 0:
+        subnet_status = "INACTIVE"
+    else:
+        subnet_status = "PENDING_NETUID_ACTIVATION"
 
     snapshot = {
-        "schema_version": "1.1.0",
+        "schema_version": "1.2.0",
         "mode": mode,
         "provenance_note": (
-            "Live Bittensor Testnet subnet verified on-chain."
-            if is_live_deployed
+            "Timestamped live Bittensor Testnet verification snapshot for NetUID "
+            f"{netuid} (lifecycle_state={lifecycle_state!r}, controlled PoC deployment: "
+            "4 hotkeys under 1 operator coldkey, on-chain commit_reveal_weights_enabled=false)."
+            if verified_active
             else "Live read-only RPC snapshot from wss://test.finney.opentensor.ai:443. "
-            "NetUID registration pending Phase 3 faucet funding (zero fabricated NetUID)."
+            "Subnet lifecycle not yet verified active (zero fabricated ACTIVE status)."
         ),
         "generated_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "testnet": {
             "endpoint": rpc_snapshot.get("endpoint", DEFAULT_TESTNET_ENDPOINT),
             "http_rpc": "https://test.finney.opentensor.ai:443",
             "block_height": rpc_snapshot.get("block_height"),
+            "checked_at_utc": rpc_snapshot.get("checked_at_utc"),
             "subnet_lock_cost_ttao": rpc_snapshot.get("subnet_lock_cost_ttao"),
             "total_networks": rpc_snapshot.get("total_networks"),
             "subnet_limit": rpc_snapshot.get("subnet_limit"),
             "open_subnet_slots": rpc_snapshot.get("open_subnet_slots"),
             "netuid": netuid,
-            "subnet_status": "ACTIVE" if is_live_deployed else "PENDING_NETUID_ACTIVATION",
+            "lifecycle_state": lifecycle_state,
+            "subnet_status": subnet_status,
+            "subnet_evidence": subnet_obs,
             "coldkey_ss58": (public_addresses or {}).get("coldkey_ss58"),
             "hotkeys_ss58": (public_addresses or {}).get("hotkeys_ss58", {}),
             "tx_receipts": list(tx_receipts or ()),

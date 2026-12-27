@@ -61,6 +61,8 @@ def run_suite() -> dict[str, Any]:
     submissions_by_policy: dict[str, list[MinerSubmission]] = {}
     policy_catalog: list[dict[str, Any]] = []
     interactive_policy_profile: list[dict[str, Any]] = []
+    silent_fallback_count = 0
+    total_submissions = 0
 
     for policy in policies:
         subs: list[MinerSubmission] = []
@@ -91,11 +93,16 @@ def run_suite() -> dict[str, Any]:
         subs.append(MinerSubmission(spammer.miner_id, spammer.hotkey_ss58, spam_sol, spam_commit, True))
 
         submissions_by_policy[policy.policy_id] = subs
+        total_submissions += len(subs)
 
         # Capture verified policy metadata + Honest counterexample & minimal patch for Web Policy Inspector
         honest_rep = verify_solution(policy, honest_sol)
         heur_rep = verify_solution(policy, heur_sol)
+        if not honest_rep.valid or not heur_rep.valid:
+            silent_fallback_count += 1
         if not policy.expected_unsat:
+            if not honest_sol.minimal_patch or not heur_sol.minimal_patch:
+                silent_fallback_count += 1
             interactive_policy_profile.append({
                 "policy_id": policy.policy_id,
                 "honest_trace_len": max(1, honest_rep.canonical_trace_length),
@@ -201,25 +208,48 @@ def run_suite() -> dict[str, Any]:
     ag_spam_slash_pct = (1.0 - axiom_res.trust_multipliers["miner_canary_spammer"]) * 100.0
     sybil_5_equal_quality_total = sybil_coalition_total_payout(5, gamma=1.5)
 
-    # Strict acceptance assertions
-    assert naive_adversarial_leak > 0.40, f"Expected naive leak > 40%, got {naive_adversarial_leak:.4f}"
-    assert naive_honest < 0.60, f"Expected naive honest < 60%, got {naive_honest:.4f}"
-    assert ag_honest > 0.85, f"Expected AxiomGuard honest > 85%, got {ag_honest:.4f}"
-    assert pareto_pair_res.emission_shares["miner_honest"] > 0.92, "Expected Pareto honest pool > 92%"
-    assert pareto_pair_res.emission_shares["miner_heuristic"] < 0.08, "Expected Pareto heuristic pool < 8%"
-    assert ag_plag == 0.0, f"Expected plagiarist == 0.0, got {ag_plag}"
-    assert ag_sybil < ag_honest, f"Expected 5-Sybil total ({ag_sybil}) < honest ({ag_honest})"
-    assert sybil_5_equal_quality_total < 1.0, "Expected 5 * 5^-1.5 < 1.0"
-    assert ag_spam_slash_pct > 80.0, f"Expected canary spammer slashed > 80%, got {ag_spam_slash_pct:.2f}%"
-    assert axiom_res.median_verify_latency_ms < 2.0, f"Expected median verify < 2ms, got {axiom_res.median_verify_latency_ms}"
+    # Verify exact submission accounting (126 total = 14 commit-rejected + 112 verified; zero silent drops)
+    expected_verified = total_submissions - sum(axiom_res.plagiarism_blocks.values())
+    if axiom_res.verification_count != expected_verified:
+        silent_fallback_count += abs(expected_verified - axiom_res.verification_count)
+    if naive_res.verification_count != total_submissions:
+        silent_fallback_count += abs(total_submissions - naive_res.verification_count)
+    if len(interactive_policy_profile) != sum(1 for p in policies if not p.expected_unsat):
+        silent_fallback_count += 1
+
+    # Strict acceptance assertions (every gate dynamically computed from measured outcomes)
+    gate_naive_leak = naive_adversarial_leak > 0.40
+    gate_naive_honest = naive_honest < 0.60
+    gate_ag_honest = ag_honest > 0.85
+    gate_pareto = (
+        pareto_pair_res.emission_shares["miner_honest"] > 0.92
+        and pareto_pair_res.emission_shares["miner_heuristic"] < 0.08
+    )
+    gate_plag_zero = ag_plag == 0.0
+    gate_sybil_lt_honest = ag_sybil < ag_honest and sybil_5_equal_quality_total < 1.0
+    gate_canary_slash = ag_spam_slash_pct > 80.0
+    gate_median_lt_2ms = axiom_res.median_verify_latency_ms < 2.0
+    gate_zero_silent = silent_fallback_count == 0
+
+    assert gate_naive_leak, f"Expected naive leak > 40%, got {naive_adversarial_leak:.4f}"
+    assert gate_naive_honest, f"Expected naive honest < 60%, got {naive_honest:.4f}"
+    assert gate_ag_honest, f"Expected AxiomGuard honest > 85%, got {ag_honest:.4f}"
+    assert gate_pareto, "Expected Pareto honest pool > 92% vs heuristic < 8%"
+    assert gate_plag_zero, f"Expected plagiarist == 0.0, got {ag_plag}"
+    assert gate_sybil_lt_honest, f"Expected 5-Sybil total ({ag_sybil}) < honest ({ag_honest})"
+    assert gate_canary_slash, f"Expected canary spammer slashed > 80%, got {ag_spam_slash_pct:.2f}%"
+    assert gate_median_lt_2ms, f"Expected median verify < 2ms, got {axiom_res.median_verify_latency_ms}"
+    assert gate_zero_silent, f"Detected {silent_fallback_count} silent fallback/drop anomalies!"
 
     return {
         "generated_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "benchmark_scope": "controlled_deterministic_poc_regression",
         "round_nonce": ROUND_NONCE,
         "policy_count": len(policies),
         "vulnerable_policy_count": sum(1 for p in policies if not p.expected_unsat),
         "canary_unsat_policy_count": sum(1 for p in policies if p.expected_unsat),
-        "silent_fallback_count": 0,
+        "total_submissions_per_arm": total_submissions,
+        "silent_fallback_count": silent_fallback_count,
         "verification_latency_ms": {
             "median": round(axiom_res.median_verify_latency_ms, 4),
             "max": round(axiom_res.max_verify_latency_ms, 4),
@@ -265,15 +295,15 @@ def run_suite() -> dict[str, Any]:
             },
         },
         "acceptance_gates": {
-            "naive_leak_gt_40pct": True,
-            "naive_honest_lt_60pct": True,
-            "axiomguard_honest_gt_85pct": True,
-            "pareto_honest_gt_92pct_vs_heuristic_lt_8pct": True,
-            "plagiarist_exact_zero": True,
-            "sybil_5_total_lt_honest": True,
-            "canary_spammer_slashed_gt_80pct": True,
-            "median_verify_lt_2ms": True,
-            "zero_silent_fallbacks": True,
+            "naive_leak_gt_40pct": gate_naive_leak,
+            "naive_honest_lt_60pct": gate_naive_honest,
+            "axiomguard_honest_gt_85pct": gate_ag_honest,
+            "pareto_honest_gt_92pct_vs_heuristic_lt_8pct": gate_pareto,
+            "plagiarist_exact_zero": gate_plag_zero,
+            "sybil_5_total_lt_honest": gate_sybil_lt_honest,
+            "canary_spammer_slashed_gt_80pct": gate_canary_slash,
+            "median_verify_lt_2ms": gate_median_lt_2ms,
+            "zero_silent_fallbacks": gate_zero_silent,
         },
         "interactive_policy_profile": interactive_policy_profile,
         "policy_catalog": policy_catalog,
