@@ -1,13 +1,25 @@
-/* AxiomGuard Zero-Backend Studio Controller
- * - Direct live Testnet JSON-RPC check with explicit audited fallback (zero silent fallback)
- * - Interactive 4-layer Red-Team attack sandbox backed by mechanism_engine.js
- * - 14-policy Counterexample & Minimal-Patch Inspector
+/* AxiomGuard Zero-Backend Studio Controller (P1-2 Hardened: Zero False-Green States)
+ * - Strict HTTP status + JSON schema + 9-gate validation on verified_testnet_snapshot.json
+ * - Explicit UNAVAILABLE / INACTIVE / GATE CHECK FAILED states on HTTP 404 or partial/corrupt data
+ * - Clear separation of Live Browser RPC Chain Tip vs Timestamped NetUID Snapshot Evidence
+ * - Zero silent profile substitution (explicit error/fallback counting only)
  */
 (function () {
   "use strict";
 
   const Engine = window.AxiomGuardEngine;
   const TESTNET_HTTP_RPC = "https://test.finney.opentensor.ai:443";
+  const REQUIRED_GATES = [
+    "naive_leak_gt_40pct",
+    "naive_honest_lt_60pct",
+    "axiomguard_honest_gt_85pct",
+    "pareto_honest_gt_92pct_vs_heuristic_lt_8pct",
+    "plagiarist_exact_zero",
+    "sybil_5_total_lt_honest",
+    "canary_spammer_slashed_gt_80pct",
+    "median_verify_lt_2ms",
+    "zero_silent_fallbacks",
+  ];
 
   const telemetry = {
     liveRpcAttempts: 0,
@@ -16,8 +28,14 @@
     silentFallbackCount: 0,
     silentFallbackRatio: 0.0,
     explicitFallbackCountsAudited: true,
-    provenanceMode: "PRE_DEPLOYMENT_LIVE_RPC",
+    snapshotState: "LOADING",
+    snapshotValidationErrors: [],
+    allGatesPassed: false,
+    passedGateCount: 0,
+    totalGateCount: REQUIRED_GATES.length,
+    provenanceMode: "UNVERIFIED",
     liveBlockHeight: null,
+    snapshotCheckedAtUtc: null,
   };
   window.__AXIOMGUARD_TELEMETRY__ = telemetry;
 
@@ -45,6 +63,10 @@
       .replace(/"/g, "&quot;");
   }
 
+  function isFiniteNum(v) {
+    return typeof v === "number" && Number.isFinite(v);
+  }
+
   function switchTab(tabName) {
     document.querySelectorAll(".tab-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.tab === tabName);
@@ -52,6 +74,59 @@
     document.querySelectorAll(".tab-panel").forEach((panel) => {
       panel.classList.toggle("active", panel.id === `panel-${tabName}`);
     });
+  }
+
+  function validateSnapshot(data) {
+    const errors = [];
+    if (!data || typeof data !== "object") {
+      return { valid: false, errors: ["Snapshot payload is not a JSON object"], passedGates: 0 };
+    }
+    const t = data.testnet;
+    const b = data.benchmarks;
+    if (!t || typeof t !== "object") {
+      errors.push("Missing testnet section");
+    } else {
+      if (!isFiniteNum(t.open_subnet_slots)) errors.push("Missing testnet.open_subnet_slots");
+      if (!isFiniteNum(t.total_networks)) errors.push("Missing testnet.total_networks");
+      if (!isFiniteNum(t.subnet_limit)) errors.push("Missing testnet.subnet_limit");
+      if (!isFiniteNum(t.subnet_lock_cost_ttao)) errors.push("Missing testnet.subnet_lock_cost_ttao");
+      if (typeof t.subnet_status !== "string" || !t.subnet_status.trim()) {
+        errors.push("Missing testnet.subnet_status");
+      }
+    }
+
+    let passedGates = 0;
+    if (!b || typeof b !== "object") {
+      errors.push("Missing benchmarks section");
+    } else {
+      if (!Engine.isValidPolicyProfile(b.interactive_policy_profile)) {
+        errors.push("Missing or invalid benchmarks.interactive_policy_profile");
+      }
+      if (!Array.isArray(b.policy_catalog) || b.policy_catalog.length === 0) {
+        errors.push("Missing benchmarks.policy_catalog");
+      }
+      if (!b.naive_baseline || !b.axiomguard_candidate || !b.verification_latency_ms) {
+        errors.push("Missing benchmark result metrics");
+      }
+      const gates = b.acceptance_gates;
+      if (!gates || typeof gates !== "object") {
+        errors.push("Missing benchmarks.acceptance_gates");
+      } else {
+        for (const k of REQUIRED_GATES) {
+          if (gates[k] === true) {
+            passedGates += 1;
+          } else {
+            errors.push(`Gate failed or missing: ${k}=${String(gates[k])}`);
+          }
+        }
+      }
+    }
+
+    return {
+      valid: errors.length === 0,
+      errors,
+      passedGates,
+    };
   }
 
   async function probeLiveTestnetRpc() {
@@ -77,16 +152,19 @@
       badge.textContent = `LIVE TESTNET RPC · #${blockNum.toLocaleString()}`;
       badge.className = "badge live";
       el("kpi-block").textContent = `#${blockNum.toLocaleString()}`;
-      el("kpi-rpc-source").textContent = "Direct browser JSON-RPC -> test.finney.opentensor.ai";
+      el("kpi-rpc-source").textContent = "Live browser chain_getHeader -> test.finney.opentensor.ai";
     } catch (_err) {
       clearTimeout(timer);
       telemetry.explicitFallbackCount += 1;
       telemetry.silentFallbackRatio = 0.0;
-      badge.textContent = `VERIFIED_SNAPSHOT_FALLBACK (#${telemetry.explicitFallbackCount})`;
+      badge.textContent = `VERIFIED SNAPSHOT FALLBACK (#${telemetry.explicitFallbackCount})`;
       badge.className = "badge warn";
-      if (snapshotData && snapshotData.testnet && snapshotData.testnet.block_height) {
+      if (snapshotData && snapshotData.testnet && isFiniteNum(snapshotData.testnet.block_height)) {
         el("kpi-block").textContent = `#${Number(snapshotData.testnet.block_height).toLocaleString()}`;
-        el("kpi-rpc-source").textContent = "Explicit audited snapshot fallback (RPC blocked/timeout)";
+        el("kpi-rpc-source").textContent = "Explicit audited snapshot fallback (live browser RPC blocked/timeout)";
+      } else {
+        el("kpi-block").textContent = "UNAVAILABLE";
+        el("kpi-rpc-source").textContent = "Live browser RPC failed & no valid snapshot block height";
       }
     }
     updateAuditStrip();
@@ -94,55 +172,165 @@
 
   function updateAuditStrip() {
     el("audit-fallback-text").textContent =
-      `explicit_fallback_count=${telemetry.explicitFallbackCount} · ` +
+      `snapshot=${telemetry.snapshotState} · explicit_fallback_count=${telemetry.explicitFallbackCount} · ` +
       `live_rpc_ok=${telemetry.liveRpcSuccesses}/${telemetry.liveRpcAttempts} · ` +
       `silent_fallback_ratio=${telemetry.silentFallbackRatio.toFixed(2)}`;
     el("audit-provenance-mode").textContent = `mode=${telemetry.provenanceMode}`;
   }
 
+  function renderSnapshotUnavailable(reason) {
+    telemetry.snapshotState = "UNAVAILABLE";
+    telemetry.provenanceMode = "SNAPSHOT_UNAVAILABLE";
+    telemetry.allGatesPassed = false;
+    telemetry.passedGateCount = 0;
+    telemetry.snapshotValidationErrors = [reason];
+    telemetry.explicitFallbackCount += 1;
+
+    const statusBadge = el("subnet-status-badge");
+    statusBadge.textContent = "SNAPSHOT UNAVAILABLE";
+    statusBadge.className = "badge err";
+
+    const gatesBadge = el("gates-status-badge");
+    gatesBadge.textContent = "GATES UNAVAILABLE";
+    gatesBadge.className = "badge err";
+
+    el("kpi-lock-cost").textContent = "UNAVAILABLE";
+    el("kpi-slots").textContent = reason;
+    el("kpi-honest-share").textContent = "UNAVAILABLE";
+    el("kpi-honest-share").className = "kpi-value pill-bad";
+    el("kpi-naive-compare").textContent = "Verified snapshot failed to load";
+    el("kpi-latency").textContent = "UNAVAILABLE";
+    el("kpi-policies-count").textContent = "No verified snapshot loaded";
+
+    el("telemetry-benchmark-tbody").innerHTML =
+      `<tr><td colspan="4" class="pill-bad">SNAPSHOT UNAVAILABLE: ${escapeHtml(reason)}</td></tr>`;
+    el("telemetry-chain-tbody").innerHTML =
+      `<tr><td colspan="2" class="pill-bad">SNAPSHOT UNAVAILABLE: ${escapeHtml(reason)}</td></tr>`;
+    el("telemetry-copier-tbody").innerHTML =
+      `<tr><td colspan="4" class="small-muted">Unavailable without verified snapshot.</td></tr>`;
+    el("telemetry-bar-svg").innerHTML =
+      `<text x="16" y="76" fill="#fda4af" font-size="12" font-family="monospace">SNAPSHOT UNAVAILABLE (${escapeHtml(reason)})</text>`;
+
+    renderSandboxError("SNAPSHOT UNAVAILABLE: " + reason);
+    renderInspectorError("SNAPSHOT UNAVAILABLE: " + reason);
+    updateAuditStrip();
+  }
+
+  function renderSandboxError(msg) {
+    const sybEvBadge = el("sandbox-sybil-ev");
+    sybEvBadge.textContent = "PROFILE UNAVAILABLE";
+    sybEvBadge.className = "badge err";
+    el("badge-copier-verdict").textContent = "UNVERIFIED";
+    el("badge-copier-verdict").className = "badge err";
+    el("sandbox-tbody").innerHTML =
+      `<tr><td colspan="4" class="pill-bad">${escapeHtml(msg)}</td></tr>`;
+    el("sybil-curve-svg").innerHTML =
+      `<text x="16" y="84" fill="#fda4af" font-size="11.5" font-family="monospace">${escapeHtml(msg)}</text>`;
+  }
+
+  function renderInspectorError(msg) {
+    el("policy-list").innerHTML = `<div class="pill-bad">${escapeHtml(msg)}</div>`;
+    el("insp-title").textContent = "Policy Catalog Unavailable";
+    el("insp-verdict-badge").textContent = "UNAVAILABLE";
+    el("insp-verdict-badge").className = "badge err";
+    el("insp-desc").textContent = msg;
+    el("insp-trace-steps").innerHTML = "";
+    el("insp-invariants").textContent = "UNAVAILABLE";
+    el("insp-patch-code").textContent = "// " + msg;
+    el("insp-verify-metrics").textContent = "UNAVAILABLE";
+  }
+
   function renderTelemetry() {
     if (!snapshotData) return;
+    const validation = validateSnapshot(snapshotData);
     const t = snapshotData.testnet || {};
     const b = snapshotData.benchmarks || {};
     const naive = b.naive_baseline || {};
     const ag = b.axiomguard_candidate || {};
     const lat = b.verification_latency_ms || {};
 
-    telemetry.provenanceMode = snapshotData.mode || "PRE_DEPLOYMENT_LIVE_RPC";
+    telemetry.snapshotValidationErrors = validation.errors;
+    telemetry.passedGateCount = validation.passedGates;
+    telemetry.allGatesPassed = validation.passedGates === REQUIRED_GATES.length;
+    telemetry.snapshotCheckedAtUtc = t.checked_at_utc || snapshotData.generated_at_utc || null;
+
+    // Derive provenance and subnet status strictly from verified fields (never infer ACTIVE from netuid > 0!)
+    const rawStatus = typeof t.subnet_status === "string" ? t.subnet_status.trim().toUpperCase() : "UNAVAILABLE";
     const statusBadge = el("subnet-status-badge");
-    if (t.netuid && t.netuid > 0) {
+    if (rawStatus === "ACTIVE" && isFiniteNum(t.netuid) && t.netuid > 0) {
       statusBadge.textContent = `TESTNET NETUID #${t.netuid} ACTIVE`;
       statusBadge.className = "badge live";
-    } else {
+    } else if (rawStatus === "PENDING_NETUID_ACTIVATION") {
       statusBadge.textContent = "PENDING NETUID ACTIVATION";
       statusBadge.className = "badge warn";
+    } else if (rawStatus === "INACTIVE") {
+      statusBadge.textContent = isFiniteNum(t.netuid) ? `TESTNET NETUID #${t.netuid} INACTIVE` : "SUBNET INACTIVE";
+      statusBadge.className = "badge err";
+    } else {
+      statusBadge.textContent = "SUBNET STATUS UNAVAILABLE";
+      statusBadge.className = "badge err";
     }
 
-    if (!telemetry.liveBlockHeight && t.block_height) {
+    const gatesBadge = el("gates-status-badge");
+    if (telemetry.allGatesPassed && validation.valid) {
+      gatesBadge.textContent = `ALL ${REQUIRED_GATES.length} GATES PASS`;
+      gatesBadge.className = "badge live";
+      telemetry.snapshotState = "VALIDATED";
+      telemetry.provenanceMode = snapshotData.mode || "VALIDATED_SNAPSHOT";
+    } else {
+      gatesBadge.textContent = `GATE CHECK FAILED (${validation.passedGates}/${REQUIRED_GATES.length})`;
+      gatesBadge.className = "badge err";
+      telemetry.snapshotState = "INVALID_OR_PARTIAL";
+      telemetry.provenanceMode = "SNAPSHOT_VALIDATION_FAILED";
+    }
+
+    if (!telemetry.liveBlockHeight && isFiniteNum(t.block_height)) {
       el("kpi-block").textContent = `#${Number(t.block_height).toLocaleString()}`;
     }
-    el("kpi-lock-cost").textContent = `${Number(t.subnet_lock_cost_ttao ?? 1.0).toFixed(2)} tTAO`;
-    el("kpi-slots").textContent = `${t.open_subnet_slots ?? 224} open slots (${t.total_networks ?? 800}/${t.subnet_limit ?? 1024})`;
-    el("kpi-honest-share").textContent = `${Number(ag.honest_share_pct ?? 0).toFixed(2)}%`;
-    el("kpi-naive-compare").textContent = `vs ${Number(naive.honest_share_pct ?? 0).toFixed(2)}% Naive baseline (+${(Number(ag.honest_share_pct ?? 0) - Number(naive.honest_share_pct ?? 0)).toFixed(1)}pp)`;
-    el("kpi-latency").textContent = `${Number(lat.median ?? 0).toFixed(3)} ms`;
-    el("kpi-policies-count").textContent = `${b.policy_count ?? 14} policies (${b.vulnerable_policy_count ?? 10} SAT + ${b.canary_unsat_policy_count ?? 4} UNSAT) · 0 GPU`;
 
-    const sybU16 = (ag.u16_weights || {}).miner_sybil_1 ?? 0;
+    el("kpi-lock-cost").textContent = isFiniteNum(t.subnet_lock_cost_ttao)
+      ? `${Number(t.subnet_lock_cost_ttao).toFixed(2)} tTAO`
+      : "UNAVAILABLE";
+
+    if (isFiniteNum(t.open_subnet_slots) && isFiniteNum(t.total_networks) && isFiniteNum(t.subnet_limit)) {
+      el("kpi-slots").textContent = `${t.open_subnet_slots} open slots (${t.total_networks}/${t.subnet_limit})`;
+    } else {
+      el("kpi-slots").textContent = "UNAVAILABLE (missing slot telemetry)";
+    }
+
+    if (isFiniteNum(ag.honest_share_pct) && isFiniteNum(naive.honest_share_pct)) {
+      el("kpi-honest-share").textContent = `${Number(ag.honest_share_pct).toFixed(2)}%`;
+      el("kpi-honest-share").className = telemetry.allGatesPassed ? "kpi-value pill-good" : "kpi-value pill-warn";
+      el("kpi-naive-compare").textContent =
+        `vs ${Number(naive.honest_share_pct).toFixed(2)}% Naive (+${(Number(ag.honest_share_pct) - Number(naive.honest_share_pct)).toFixed(1)}pp; 2-way ${Number((ag.pareto_honest_vs_heuristic_pct || {}).honest ?? 0).toFixed(2)}%)`;
+    } else {
+      el("kpi-honest-share").textContent = "UNAVAILABLE";
+      el("kpi-honest-share").className = "kpi-value pill-bad";
+    }
+
+    el("kpi-latency").textContent = isFiniteNum(lat.median)
+      ? `${Number(lat.median).toFixed(3)} ms`
+      : "UNAVAILABLE";
+    el("kpi-policies-count").textContent =
+      isFiniteNum(b.policy_count) && isFiniteNum(lat.verification_count)
+        ? `${b.policy_count} PoC policies (n=${lat.verification_count}, max ${Number(lat.max ?? 0).toFixed(2)} ms)`
+        : "UNAVAILABLE";
+
+    const sybU16 = ag.u16_weights && isFiniteNum(ag.u16_weights.miner_sybil_1) ? ag.u16_weights.miner_sybil_1 : null;
     const rows = [
-      ["Honest Symbolic Miner", naive.honest_share_pct, ag.honest_share_pct, String((ag.u16_weights || {}).miner_honest ?? 65535), "pill-good"],
-      ["Heuristic Greedy Miner", naive.heuristic_share_pct, ag.heuristic_share_pct, String((ag.u16_weights || {}).miner_heuristic ?? 0), ""],
-      ["Mempool Plagiarist", naive.plagiarist_share_pct, ag.plagiarist_share_pct, String((ag.u16_weights || {}).miner_plagiarist ?? 0), "pill-bad"],
-      ["5-Hotkey Sybil Coalition", naive.sybil_5_total_share_pct, ag.sybil_5_total_share_pct, `${sybU16}/hk × 5`, "pill-warn"],
-      ["Canary FP Spammer", naive.canary_spammer_share_pct, ag.canary_spammer_share_pct, String((ag.u16_weights || {}).miner_canary_spammer ?? 0), "pill-bad"],
+      ["Honest Symbolic Miner", naive.honest_share_pct, ag.honest_share_pct, ag.u16_weights ? String(ag.u16_weights.miner_honest ?? "N/A") : "N/A", "pill-good"],
+      ["Heuristic Greedy Miner", naive.heuristic_share_pct, ag.heuristic_share_pct, ag.u16_weights ? String(ag.u16_weights.miner_heuristic ?? "N/A") : "N/A", ""],
+      ["Mempool Plagiarist", naive.plagiarist_share_pct, ag.plagiarist_share_pct, ag.u16_weights ? String(ag.u16_weights.miner_plagiarist ?? "N/A") : "N/A", "pill-bad"],
+      ["5-Hotkey Sybil Coalition", naive.sybil_5_total_share_pct, ag.sybil_5_total_share_pct, sybU16 !== null ? `${sybU16}/hk × 5` : "N/A", "pill-warn"],
+      ["Canary FP Spammer", naive.canary_spammer_share_pct, ag.canary_spammer_share_pct, ag.u16_weights ? String(ag.u16_weights.miner_canary_spammer ?? "N/A") : "N/A", "pill-bad"],
     ];
     el("telemetry-benchmark-tbody").innerHTML = rows
       .map(
         ([name, nv, av, u16Label, cls]) => `
         <tr>
           <td>${escapeHtml(name)}</td>
-          <td class="num">${Number(nv ?? 0).toFixed(2)}%</td>
-          <td class="num ${cls}">${Number(av ?? 0).toFixed(2)}%</td>
+          <td class="num">${isFiniteNum(nv) ? Number(nv).toFixed(2) + "%" : "N/A"}</td>
+          <td class="num ${cls}">${isFiniteNum(av) ? Number(av).toFixed(2) + "%" : "N/A"}</td>
           <td class="num">${escapeHtml(u16Label)}</td>
         </tr>`
       )
@@ -150,23 +338,28 @@
 
     renderComparisonBarSvg(el("telemetry-bar-svg"), rows);
 
-    const ck = t.coldkey_ss58 || "Pending";
+    const ck = typeof t.coldkey_ss58 === "string" ? t.coldkey_ss58 : "UNAVAILABLE";
     const receipts = Array.isArray(t.tx_receipts) ? t.tx_receipts : [];
     const regTx = receipts.find((r) => r.step === "register_subnet");
     const wtTx = receipts.find((r) => r.step === "set_weights");
-    const netuidLabel = t.netuid
-      ? `#${t.netuid} (LIVE · ${regTx && regTx.extrinsic_id ? "tx " + regTx.extrinsic_id : "Started"})`
-      : "Pending Phase 3 NetUID unlock (zero mock)";
-    const weightTxLabel = wtTx && wtTx.extrinsic_id
-      ? `tx ${wtTx.extrinsic_id} (${(wtTx.u16_weights || []).join("/")})`
-      : `${ag.plagiarism_blocks ?? 14} blocked · ${Number(ag.canary_spammer_slashed_pct ?? 0).toFixed(2)}% slashed`;
+    const snapTime = telemetry.snapshotCheckedAtUtc ? telemetry.snapshotCheckedAtUtc.slice(0, 19) + "Z" : "UNAVAILABLE";
+    const netuidLabel =
+      rawStatus === "ACTIVE" && isFiniteNum(t.netuid)
+        ? `#${t.netuid} (${rawStatus} · tx ${regTx && regTx.extrinsic_id ? regTx.extrinsic_id : "N/A"})`
+        : isFiniteNum(t.netuid)
+          ? `#${t.netuid} (${rawStatus})`
+          : rawStatus;
+    const weightTxLabel =
+      wtTx && wtTx.extrinsic_id
+        ? `tx ${wtTx.extrinsic_id} (${(wtTx.u16_weights || []).join("/")})`
+        : "UNAVAILABLE";
 
     const chainRows = [
-      ["Network Endpoint", t.endpoint || "wss://test.finney.opentensor.ai:443"],
-      ["Subnet NetUID", netuidLabel],
-      ["Owner Coldkey SS58", ck.length > 26 ? `${ck.slice(0, 14)}...${ck.slice(-10)}` : ck],
-      ["Yuma Honest Share (κ=0.5)", `${Number(ag.yuma_consensus_honest_pct ?? 0).toFixed(2)}% (with 20% copier stake)`],
-      [wtTx && wtTx.extrinsic_id ? "On-Chain SetWeights" : "Plagiarism Blocks / Slash", weightTxLabel],
+      ["Snapshot Checked (UTC)", `${snapTime} (blk #${isFiniteNum(t.block_height) ? t.block_height : "N/A"})`],
+      ["Snapshot NetUID Status", netuidLabel],
+      ["Operator Coldkey (4 Hks)", ck.length > 26 ? `${ck.slice(0, 14)}...${ck.slice(-10)}` : ck],
+      ["Simulated Yuma (κ=0.5)", isFiniteNum(ag.yuma_consensus_honest_pct) ? `${Number(ag.yuma_consensus_honest_pct).toFixed(2)}% honest (PoC)` : "N/A"],
+      ["On-Chain SetWeights (CR=off)", weightTxLabel],
     ];
     el("telemetry-chain-tbody").innerHTML = chainRows
       .map(([k, v]) => `<tr><td class="small-muted">${escapeHtml(k)}</td><td class="num mono">${escapeHtml(v)}</td></tr>`)
@@ -174,17 +367,19 @@
 
     const wc = b.weight_copy_audit || {};
     const auditRows = [wc.honest_validator, wc.copier_validator].filter(Boolean);
-    el("telemetry-copier-tbody").innerHTML = auditRows
-      .map(
-        (r) => `
-        <tr>
-          <td class="mono">${escapeHtml(r.validator_id)}</td>
-          <td class="num">${Number(r.delayed_peer_cosine).toFixed(3)}</td>
-          <td class="num">${(Number(r.private_canary_agreement) * 100).toFixed(0)}%</td>
-          <td class="num ${r.flagged_weight_copier ? "pill-bad" : "pill-good"}">${r.flagged_weight_copier ? "FLAGGED COPIER" : "HONEST"}</td>
-        </tr>`
-      )
-      .join("");
+    el("telemetry-copier-tbody").innerHTML = auditRows.length
+      ? auditRows
+          .map(
+            (r) => `
+            <tr>
+              <td class="mono">${escapeHtml(r.validator_id)}</td>
+              <td class="num">${Number(r.delayed_peer_cosine).toFixed(3)}</td>
+              <td class="num">${(Number(r.private_canary_agreement) * 100).toFixed(0)}%</td>
+              <td class="num ${r.flagged_weight_copier ? "pill-bad" : "pill-good"}">${r.flagged_weight_copier ? "FLAGGED COPIER" : "HONEST"}</td>
+            </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="4" class="small-muted">UNAVAILABLE</td></tr>`;
 
     updateAuditStrip();
   }
@@ -193,12 +388,12 @@
     const labels = ["Honest", "Heuristic", "Plagiarist", "5-Sybil", "Spammer"];
     const barH = 10;
     let html = `
-      <text x="10" y="14" fill="#93a6c8" font-size="10" font-family="monospace">Emission % Comparison: Slate = Naive Baseline | Cyan/Emerald = AxiomGuard 4-Layer</text>
+      <text x="10" y="14" fill="#93a6c8" font-size="10" font-family="monospace">Controlled PoC Emission %: Slate = Naive Baseline | Color = AxiomGuard 4-Layer</text>
     `;
     rows.forEach((r, idx) => {
       const y = 26 + idx * 23;
-      const nv = Math.min(100, Number(r[1] ?? 0));
-      const av = Math.min(100, Number(r[2] ?? 0));
+      const nv = isFiniteNum(r[1]) ? Math.min(100, Number(r[1])) : 0;
+      const av = isFiniteNum(r[2]) ? Math.min(100, Number(r[2])) : 0;
       const maxW = 355;
       const nw = Math.max(2, (nv / 100) * maxW);
       const aw = Math.max(2, (av / 100) * maxW);
@@ -215,8 +410,7 @@
 
   function renderSandbox() {
     const profile =
-      (snapshotData && snapshotData.benchmarks && snapshotData.benchmarks.interactive_policy_profile) ||
-      Engine.DEFAULT_POLICY_PROFILE;
+      snapshotData && snapshotData.benchmarks ? snapshotData.benchmarks.interactive_policy_profile : null;
     const sim = Engine.simulateInteractiveRound({
       sybilCount: sandboxState.sybilCount,
       canaryFps: sandboxState.canaryFps,
@@ -226,7 +420,13 @@
       policyProfile: profile,
     });
 
-    // Update control labels
+    if (sim.error) {
+      telemetry.explicitFallbackCount += 1;
+      renderSandboxError(`UNAVAILABLE (${sim.error}): ${sim.message}`);
+      updateAuditStrip();
+      return;
+    }
+
     const btnCR = el("toggle-commit-reveal");
     btnCR.textContent = `COMMIT-REVEAL: ${sandboxState.enableCommitReveal ? "ON" : "OFF"}`;
     btnCR.className = `toggle-btn ${sandboxState.enableCommitReveal ? "on" : "off"}`;
@@ -260,7 +460,7 @@
 
     const sybEvBadge = el("sandbox-sybil-ev");
     const mult = sandboxState.enableSybilSplit ? sim.sybilEqualQualityTotal : sandboxState.sybilCount;
-    sybEvBadge.textContent = `${sandboxState.sybilCount}-Sybil Total EV: ${mult.toFixed(3)}x`;
+    sybEvBadge.textContent = `${sandboxState.sybilCount}-Sybil Rel. Payout: ${mult.toFixed(3)}x`;
     sybEvBadge.className = `badge ${mult <= 1.0 ? "live" : "warn"}`;
 
     const rows = [
@@ -314,7 +514,7 @@
     svg.innerHTML = `
       <text x="${padL + 4}" y="12" fill="#fda4af" font-size="9.5" font-family="monospace">■ Naive m× Linear</text>
       <text x="${padL + 130}" y="12" fill="#6ee7b7" font-size="9.5" font-family="monospace">■ AxiomGuard m×m^-1.5</text>
-      <text x="${padL + 290}" y="12" fill="#7dd3fc" font-size="9.5" font-family="monospace">--- 1.0x Honest Baseline</text>
+      <text x="${padL + 290}" y="12" fill="#7dd3fc" font-size="9.5" font-family="monospace">--- 1.0x Singleton Baseline</text>
       <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + H}" stroke="#334155" stroke-width="1"/>
       <line x1="${padL}" y1="${padT + H}" x2="${padL + W}" y2="${padT + H}" stroke="#334155" stroke-width="1"/>
       <line x1="${padL}" y1="${honestY.toFixed(1)}" x2="${padL + W}" y2="${honestY.toFixed(1)}" stroke="#38bdf8" stroke-dasharray="4 3" stroke-width="1"/>
@@ -333,7 +533,10 @@
 
   function renderPolicyInspector() {
     const catalog = (snapshotData && snapshotData.benchmarks && snapshotData.benchmarks.policy_catalog) || [];
-    if (!catalog.length) return;
+    if (!Array.isArray(catalog) || !catalog.length) {
+      renderInspectorError("Policy catalog unavailable in snapshot.");
+      return;
+    }
     if (!selectedPolicyId) selectedPolicyId = catalog[0].policy_id;
 
     el("policy-list").innerHTML = catalog
@@ -363,7 +566,7 @@
     el("insp-desc").textContent = p.description;
     const vb = el("insp-verdict-badge");
     if (p.expected_unsat) {
-      vb.textContent = "PROVABLY SAFE (UNSAT CANARY)";
+      vb.textContent = "PROVABLY SAFE (UNSAT · EDIT DIST 0)";
       vb.className = "badge live";
     } else {
       vb.textContent = `VULNERABLE (SAT) · EDIT DIST ${p.honest_solution.edit_distance}`;
@@ -372,7 +575,7 @@
 
     const trace = p.honest_solution.trace || [];
     if (trace.length === 0) {
-      el("insp-trace-steps").innerHTML = `<span class="step-chip safe">UNSAT: Zero violating traces reachable within depth horizon</span>`;
+      el("insp-trace-steps").innerHTML = `<span class="step-chip safe">UNSAT: Zero violating traces reachable within policy model</span>`;
     } else {
       el("insp-trace-steps").innerHTML = trace
         .map((step, i) => {
@@ -389,11 +592,11 @@
     const patch = p.honest_solution.patch || [];
     el("insp-patch-code").textContent = patch.length
       ? JSON.stringify(patch, null, 2)
-      : "// No patch required: policy is provably safe (UNSAT canary trap).\n// Any miner fabricating a counterexample here is slashed >80%.";
+      : "// No patch required (edit_distance = 0): labeled safe UNSAT canary fixture.\n// Any miner fabricating a counterexample here is slashed >80%.";
 
     el("insp-verify-metrics").textContent =
       `benign_suite=${p.honest_solution.benign_passed}/${p.honest_solution.benign_total} PASS · ` +
-      `verify_latency=${Number(p.honest_solution.verify_latency_ms).toFixed(3)}ms · ` +
+      `standalone_inspector=${Number(p.honest_solution.verify_latency_ms).toFixed(3)}ms · ` +
       `honest_edit_dist=${p.honest_solution.edit_distance} vs heuristic=${p.heuristic_solution.edit_distance} · ` +
       `canon=${p.honest_solution.canonical_id}`;
   }
@@ -462,11 +665,19 @@
 
   async function init() {
     wireEvents();
-    const resp = await fetch("verified_testnet_snapshot.json");
-    snapshotData = await resp.json();
-    renderTelemetry();
-    renderSandbox();
-    renderPolicyInspector();
+    try {
+      const resp = await fetch("verified_testnet_snapshot.json");
+      if (!resp.ok) {
+        renderSnapshotUnavailable(`HTTP ${resp.status} loading verified_testnet_snapshot.json`);
+      } else {
+        snapshotData = await resp.json();
+        renderTelemetry();
+        renderSandbox();
+        renderPolicyInspector();
+      }
+    } catch (err) {
+      renderSnapshotUnavailable(`Fetch/parse error: ${err && err.message ? err.message : String(err)}`);
+    }
     await probeLiveTestnetRpc();
   }
 

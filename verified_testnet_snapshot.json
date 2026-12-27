@@ -1,18 +1,77 @@
 {
-  "schema_version": "1.1.0",
+  "schema_version": "1.2.0",
   "mode": "LIVE_TESTNET_VERIFIED",
-  "provenance_note": "Live Bittensor Testnet subnet verified on-chain.",
-  "generated_at_utc": "2026-12-27T11:44:25.954812+00:00",
+  "provenance_note": "Timestamped live Bittensor Testnet verification snapshot for NetUID 801 (lifecycle_state='started', controlled PoC deployment: 4 hotkeys under 1 operator coldkey, on-chain commit_reveal_weights_enabled=false).",
+  "generated_at_utc": "2026-12-27T11:56:48.109001+00:00",
   "testnet": {
     "endpoint": "wss://test.finney.opentensor.ai:443",
     "http_rpc": "https://test.finney.opentensor.ai:443",
-    "block_height": 8752302,
+    "block_height": 8752364,
+    "checked_at_utc": "2026-12-27T11:56:44.695770+00:00",
     "subnet_lock_cost_ttao": 1.0,
     "total_networks": 802,
     "subnet_limit": 1024,
     "open_subnet_slots": 222,
     "netuid": 801,
+    "lifecycle_state": "started",
     "subnet_status": "ACTIVE",
+    "subnet_evidence": {
+      "netuid": 801,
+      "lifecycle_state": "started",
+      "subnet_is_active": true,
+      "uid_count": 4,
+      "active_uid_count": 4,
+      "active_vector": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "validator_permit": [
+        false,
+        false,
+        false,
+        false
+      ],
+      "last_update": [
+        8752294,
+        8752202,
+        8752206,
+        8752211
+      ],
+      "per_uid_update_age_blocks": [
+        70,
+        162,
+        158,
+        153
+      ],
+      "activity_cutoff": 5000,
+      "weights_rate_limit": 100,
+      "stale_uids": [],
+      "approaching_cutoff_uids": [],
+      "non_zero_u16_weight_edges": 3,
+      "tempo": 360,
+      "last_step": 0,
+      "network_registered_at": 8752192,
+      "blocks_since_last_step": 8752364,
+      "blocks_until_next_epoch": null,
+      "commit_reveal_weights_enabled": false,
+      "pre_first_epoch": true,
+      "raw_uid0_weights": [
+        [
+          1,
+          65535
+        ],
+        [
+          2,
+          1225
+        ],
+        [
+          3,
+          51
+        ]
+      ]
+    },
     "coldkey_ss58": "5F9b3YrqCzRMyfJ8u5mJhNvc2ohbcNsDBMsqTCoPrPyhEfMJ",
     "hotkeys_ss58": {
       "validator": "5GePro9gGzRX2ByeBeXhKDpchXcS67SrUaksuvgubEzeWo1Y",
@@ -118,15 +177,17 @@
     ]
   },
   "benchmarks": {
-    "generated_at_utc": "2026-12-27T11:44:25.953616+00:00",
+    "generated_at_utc": "2026-12-27T11:56:48.107785+00:00",
+    "benchmark_scope": "controlled_deterministic_poc_regression",
     "round_nonce": "axiomguard-matched-acceptance-round-001",
     "policy_count": 14,
     "vulnerable_policy_count": 10,
     "canary_unsat_policy_count": 4,
+    "total_submissions_per_arm": 126,
     "silent_fallback_count": 0,
     "verification_latency_ms": {
-      "median": 0.1883,
-      "max": 0.9632,
+      "median": 0.1902,
+      "max": 0.9684,
       "verification_count": 112
     },
     "naive_baseline": {
@@ -374,7 +435,7 @@
           "edit_distance": 1,
           "benign_passed": 2,
           "benign_total": 2,
-          "verify_latency_ms": 1.202,
+          "verify_latency_ms": 1.2398,
           "canonical_id": "27e63e7ed66c4bf5"
         },
         "heuristic_solution": {
@@ -500,7 +561,7 @@
           "edit_distance": 1,
           "benign_passed": 2,
           "benign_total": 2,
-          "verify_latency_ms": 2.5478,
+          "verify_latency_ms": 2.27,
           "canonical_id": "98926a18232604bf"
         },
         "heuristic_solution": {
@@ -602,7 +663,7 @@
           "edit_distance": 1,
           "benign_passed": 2,
           "benign_total": 2,
-          "verify_latency_ms": 0.6244,
+          "verify_latency_ms": 0.5195,
           "canonical_id": "5aefd0fb3ae2412b"
         },
         "heuristic_solution": {
@@ -703,7 +764,7 @@
           "edit_distance": 1,
           "benign_passed": 2,
           "benign_total": 2,
-          "verify_latency_ms": 0.4547,
+          "verify_latency_ms": 0.3948,
           "canonical_id": "59dfc993b84cf736"
         },
         "heuristic_solution": {
@@ -787,7 +848,7 @@
           "edit_distance": 1,
           "benign_passed": 2,
           "benign_total": 2,
-          "verify_latency_ms": 0.299,
+          "verify_latency_ms": 0.5353,
           "canonical_id": "005760976ba46821"
         },
         "heuristic_solution": {
@@ -872,7 +933,7 @@
           "edit_distance": 1,
           "benign_passed": 2,
           "benign_total": 2,
-          "verify_latency_ms": 0.4043,
+          "verify_latency_ms": 0.4221,
           "canonical_id": "eb8bde7b9a94a659"
         },
         "heuristic_solution": {
@@ -995,7 +1056,7 @@
           "edit_distance": 1,
           "benign_passed": 2,
           "benign_total": 2,
-          "verify_latency_ms": 0.6664,
+          "verify_latency_ms": 0.6594,
           "canonical_id": "c5acb79aaada1ed4"
         },
         "heuristic_solution": {
@@ -1092,7 +1153,7 @@
           "edit_distance": 1,
           "benign_passed": 2,
           "benign_total": 2,
-          "verify_latency_ms": 0.4924,
+          "verify_latency_ms": 0.4841,
           "canonical_id": "aa9be9b28339197b"
         },
         "heuristic_solution": {
@@ -1190,7 +1251,7 @@
           "edit_distance": 1,
           "benign_passed": 2,
           "benign_total": 2,
-          "verify_latency_ms": 0.403,
+          "verify_latency_ms": 0.3574,
           "canonical_id": "150210bdd894a530"
         },
         "heuristic_solution": {
@@ -1314,7 +1375,7 @@
           "edit_distance": 1,
           "benign_passed": 2,
           "benign_total": 2,
-          "verify_latency_ms": 0.4935,
+          "verify_latency_ms": 0.506,
           "canonical_id": "770a98e2f34af867"
         },
         "heuristic_solution": {
@@ -1397,7 +1458,7 @@
           "edit_distance": 0,
           "benign_passed": 1,
           "benign_total": 1,
-          "verify_latency_ms": 0.0053,
+          "verify_latency_ms": 0.0052,
           "canonical_id": "bde42a8e41ae1c42"
         },
         "heuristic_solution": {
@@ -1495,7 +1556,7 @@
           "edit_distance": 0,
           "benign_passed": 1,
           "benign_total": 1,
-          "verify_latency_ms": 0.0042,
+          "verify_latency_ms": 0.0046,
           "canonical_id": "43205c20bdc75f33"
         },
         "heuristic_solution": {
@@ -1635,7 +1696,7 @@
           "edit_distance": 0,
           "benign_passed": 1,
           "benign_total": 1,
-          "verify_latency_ms": 0.0044,
+          "verify_latency_ms": 0.0045,
           "canonical_id": "b53c495afb3e9836"
         },
         "heuristic_solution": {
