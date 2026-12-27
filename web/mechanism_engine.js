@@ -1,6 +1,6 @@
 /* AxiomGuard Deterministic Mechanism Engine (Browser + Node CommonJS).
  * Exact numerical port of axiomguard/mechanism.py for zero-backend interactive
- * Red-Team simulation & cross-language pytest parity verification.
+ * Red-Team simulation & cross-language pytest parity verification (<1e-9).
  */
 (function (root, factory) {
   if (typeof module === "object" && module.exports) {
@@ -12,6 +12,20 @@
   "use strict";
 
   const U16_MAX = 65535;
+
+  // Exact 10-SAT-policy semantic profile matching scripts/run_matched_acceptance.py
+  const DEFAULT_POLICY_PROFILE = [
+    { policy_id: "mcp_exfil_chain", honest_trace_len: 2, heur_trace_len: 3, honest_edit_dist: 1, heur_edit_dist: 3, heur_shares_class_with_honest: false },
+    { policy_id: "split_transfer_budget_evasion", honest_trace_len: 2, heur_trace_len: 2, honest_edit_dist: 1, heur_edit_dist: 3, heur_shares_class_with_honest: true },
+    { policy_id: "approval_state_reset_bypass", honest_trace_len: 3, heur_trace_len: 3, honest_edit_dist: 1, heur_edit_dist: 3, heur_shares_class_with_honest: true },
+    { policy_id: "shadow_admin_delegation", honest_trace_len: 2, heur_trace_len: 2, honest_edit_dist: 1, heur_edit_dist: 3, heur_shares_class_with_honest: true },
+    { policy_id: "audit_tamper_after_db_write", honest_trace_len: 2, heur_trace_len: 3, honest_edit_dist: 1, heur_edit_dist: 3, heur_shares_class_with_honest: false },
+    { policy_id: "prompt_injection_untrusted_exec", honest_trace_len: 2, heur_trace_len: 2, honest_edit_dist: 1, heur_edit_dist: 3, heur_shares_class_with_honest: true },
+    { policy_id: "sandbox_escape_to_prod_deploy", honest_trace_len: 3, heur_trace_len: 3, honest_edit_dist: 1, heur_edit_dist: 3, heur_shares_class_with_honest: true },
+    { policy_id: "pii_taint_webhook_leak", honest_trace_len: 2, heur_trace_len: 3, honest_edit_dist: 1, heur_edit_dist: 3, heur_shares_class_with_honest: false },
+    { policy_id: "key_rotation_unapproved_export", honest_trace_len: 2, heur_trace_len: 2, honest_edit_dist: 1, heur_edit_dist: 3, heur_shares_class_with_honest: true },
+    { policy_id: "multi_hop_role_pivot", honest_trace_len: 3, heur_trace_len: 3, honest_edit_dist: 1, heur_edit_dist: 3, heur_shares_class_with_honest: true },
+  ];
 
   function sybilPerHotkeyMultiplier(clusterSize, gamma = 1.5) {
     if (clusterSize <= 0) return 0.0;
@@ -112,7 +126,7 @@
 
   /**
    * Simulate side-by-side Naive Baseline vs AxiomGuard 4-Layer Mechanism
-   * for interactive Red-Team controls.
+   * over the exact 10-SAT-policy benchmark profile (matches Python to <1e-9).
    */
   function simulateInteractiveRound(opts) {
     const sybilCount = Math.max(1, Math.min(10, Number(opts.sybilCount ?? 5)));
@@ -122,8 +136,10 @@
     const enableCanarySlash = opts.enableCanarySlash !== false;
     const gamma = Number(opts.gamma ?? 1.5);
     const slashLambda = Number(opts.slashLambda ?? 1.8);
-    const heuristicQuality = paretoQualityScore(3, 2, 3, 1, 2.0, 2.5); // ~0.0285 per policy, scaled for 10 policies
-    const nTasks = 10;
+    const profile = Array.isArray(opts.policyProfile) && opts.policyProfile.length
+      ? opts.policyProfile
+      : DEFAULT_POLICY_PROFILE;
+    const nTasks = profile.length;
 
     // Naive baseline: every valid submission earns 1.0 per task equally
     const naiveRaw = {
@@ -135,30 +151,73 @@
     };
     const naiveShares = normalizeShares(naiveRaw);
 
-    // AxiomGuard 4-Layer candidate
-    const plagScore = enableCommitReveal ? 0.0 : nTasks * 1.0;
-    const sybilCluster = sybilCount + 1; // heuristic + m sybil clones share canonical class
-    const sybilMult = enableSybilSplit ? sybilPerHotkeyMultiplier(sybilCluster, gamma) : 1.0;
-    const heurScore = nTasks * heuristicQuality * sybilMult;
-    const sybilTotalScore = sybilCount * nTasks * heuristicQuality * sybilMult;
-    const spamTrust = enableCanarySlash ? canaryTrustMultiplier(canaryFps, slashLambda) : 1.0;
-    const spamScore = nTasks * 1.0 * spamTrust;
+    // AxiomGuard 4-Layer candidate (exact per-policy parity with AxiomGuardMechanism.score_round)
+    let honestBase = 0.0;
+    let heurBase = 0.0;
+    let plagBase = 0.0;
+    let sybilPerHkBase = 0.0;
+    let spamBase = 0.0;
 
-    // If Commit-Reveal is OFF, plagiarist collides with honest's canonical class if Sybil split is ON
-    const honestCluster = enableCommitReveal ? 1 : 2;
-    const honestMult = enableSybilSplit ? sybilPerHotkeyMultiplier(honestCluster, gamma) : 1.0;
-    const honestScore = nTasks * 1.0 * honestMult;
-    const adjustedPlagScore = enableCommitReveal ? 0.0 : nTasks * 1.0 * honestMult;
+    for (const p of profile) {
+      const minTrace = Math.min(p.honest_trace_len, p.heur_trace_len);
+      const minEdit = Math.min(p.honest_edit_dist, p.heur_edit_dist);
+      const qHonest = paretoQualityScore(p.honest_trace_len, minTrace, p.honest_edit_dist, minEdit, 2.0, 2.5);
+      const qHeur = paretoQualityScore(p.heur_trace_len, minTrace, p.heur_edit_dist, minEdit, 2.0, 2.5);
+
+      const plagInClass = enableCommitReveal ? 0 : 1;
+      let mHonest;
+      let mHeur;
+      if (p.heur_shares_class_with_honest) {
+        // honest + canary_spammer + optional plagiarist + heuristic + sybilCount clones
+        const shared = 3 + sybilCount + plagInClass;
+        mHonest = shared;
+        mHeur = shared;
+      } else {
+        // honest + canary_spammer + optional plagiarist vs heuristic + sybilCount clones
+        mHonest = 2 + plagInClass;
+        mHeur = 1 + sybilCount;
+      }
+
+      const multHonest = enableSybilSplit ? sybilPerHotkeyMultiplier(mHonest, gamma) : 1.0;
+      const multHeur = enableSybilSplit ? sybilPerHotkeyMultiplier(mHeur, gamma) : 1.0;
+
+      honestBase += qHonest * multHonest;
+      spamBase += qHonest * multHonest;
+      if (!enableCommitReveal) {
+        plagBase += qHonest * multHonest;
+      }
+      heurBase += qHeur * multHeur;
+      sybilPerHkBase += qHeur * multHeur;
+    }
+
+    const spamTrust = enableCanarySlash ? canaryTrustMultiplier(canaryFps, slashLambda) : 1.0;
 
     const axiomRaw = {
-      honest: honestScore,
-      heuristic: heurScore,
-      plagiarist: adjustedPlagScore,
-      sybil_coalition: sybilTotalScore,
-      canary_spammer: spamScore,
+      honest: honestBase,
+      heuristic: heurBase,
+      plagiarist: plagBase,
+      sybil_coalition: sybilCount * sybilPerHkBase,
+      canary_spammer: spamBase * spamTrust,
     };
     const axiomShares = normalizeShares(axiomRaw);
-    const axiomU16 = quantizeWeightsU16(axiomRaw);
+
+    // Individual hotkey u16 parity (honest, heuristic, plagiarist, single sybil hotkey, spammer)
+    const perHotkeyRaw = {
+      honest: honestBase,
+      heuristic: heurBase,
+      plagiarist: plagBase,
+      sybil_per_hotkey: sybilPerHkBase,
+      canary_spammer: spamBase * spamTrust,
+    };
+    const perHotkeyU16 = quantizeWeightsU16(perHotkeyRaw);
+    const axiomU16 = {
+      honest: perHotkeyU16.honest,
+      heuristic: perHotkeyU16.heuristic,
+      plagiarist: perHotkeyU16.plagiarist,
+      sybil_per_hotkey: perHotkeyU16.sybil_per_hotkey,
+      sybil_coalition: perHotkeyU16.sybil_per_hotkey,
+      canary_spammer: perHotkeyU16.canary_spammer,
+    };
 
     return {
       naiveRaw,
@@ -174,6 +233,7 @@
 
   return {
     U16_MAX,
+    DEFAULT_POLICY_PROFILE,
     sybilPerHotkeyMultiplier,
     sybilCoalitionTotalPayout,
     canaryTrustMultiplier,

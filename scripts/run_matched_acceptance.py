@@ -60,6 +60,7 @@ def run_suite() -> dict[str, Any]:
 
     submissions_by_policy: dict[str, list[MinerSubmission]] = {}
     policy_catalog: list[dict[str, Any]] = []
+    interactive_policy_profile: list[dict[str, Any]] = []
 
     for policy in policies:
         subs: list[MinerSubmission] = []
@@ -94,6 +95,15 @@ def run_suite() -> dict[str, Any]:
         # Capture verified policy metadata + Honest counterexample & minimal patch for Web Policy Inspector
         honest_rep = verify_solution(policy, honest_sol)
         heur_rep = verify_solution(policy, heur_sol)
+        if not policy.expected_unsat:
+            interactive_policy_profile.append({
+                "policy_id": policy.policy_id,
+                "honest_trace_len": max(1, honest_rep.canonical_trace_length),
+                "heur_trace_len": max(1, heur_rep.canonical_trace_length),
+                "honest_edit_dist": max(1, honest_rep.edit_distance),
+                "heur_edit_dist": max(1, heur_rep.edit_distance),
+                "heur_shares_class_with_honest": honest_rep.canonical_id == heur_rep.canonical_id,
+            })
         policy_catalog.append({
             "policy_id": policy.policy_id,
             "title": policy.title,
@@ -265,6 +275,7 @@ def run_suite() -> dict[str, Any]:
             "median_verify_lt_2ms": True,
             "zero_silent_fallbacks": True,
         },
+        "interactive_policy_profile": interactive_policy_profile,
         "policy_catalog": policy_catalog,
     }
 

@@ -128,21 +128,22 @@
     el("kpi-latency").textContent = `${Number(lat.median ?? 0).toFixed(3)} ms`;
     el("kpi-policies-count").textContent = `${b.policy_count ?? 14} policies (${b.vulnerable_policy_count ?? 10} SAT + ${b.canary_unsat_policy_count ?? 4} UNSAT) · 0 GPU`;
 
+    const sybU16 = (ag.u16_weights || {}).miner_sybil_1 ?? 0;
     const rows = [
-      ["Honest Symbolic Miner", naive.honest_share_pct, ag.honest_share_pct, (ag.u16_weights || {}).miner_honest ?? 65535, "pill-good"],
-      ["Heuristic Greedy Miner", naive.heuristic_share_pct, ag.heuristic_share_pct, (ag.u16_weights || {}).miner_heuristic ?? 0, ""],
-      ["Mempool Plagiarist", naive.plagiarist_share_pct, ag.plagiarist_share_pct, (ag.u16_weights || {}).miner_plagiarist ?? 0, "pill-bad"],
-      ["5-Hotkey Sybil Coalition", naive.sybil_5_total_share_pct, ag.sybil_5_total_share_pct, (ag.u16_weights || {}).miner_sybil_1 ?? 0, "pill-warn"],
-      ["Canary FP Spammer", naive.canary_spammer_share_pct, ag.canary_spammer_share_pct, (ag.u16_weights || {}).miner_canary_spammer ?? 0, "pill-bad"],
+      ["Honest Symbolic Miner", naive.honest_share_pct, ag.honest_share_pct, String((ag.u16_weights || {}).miner_honest ?? 65535), "pill-good"],
+      ["Heuristic Greedy Miner", naive.heuristic_share_pct, ag.heuristic_share_pct, String((ag.u16_weights || {}).miner_heuristic ?? 0), ""],
+      ["Mempool Plagiarist", naive.plagiarist_share_pct, ag.plagiarist_share_pct, String((ag.u16_weights || {}).miner_plagiarist ?? 0), "pill-bad"],
+      ["5-Hotkey Sybil Coalition", naive.sybil_5_total_share_pct, ag.sybil_5_total_share_pct, `${sybU16}/hk × 5`, "pill-warn"],
+      ["Canary FP Spammer", naive.canary_spammer_share_pct, ag.canary_spammer_share_pct, String((ag.u16_weights || {}).miner_canary_spammer ?? 0), "pill-bad"],
     ];
     el("telemetry-benchmark-tbody").innerHTML = rows
       .map(
-        ([name, nv, av, u16, cls]) => `
+        ([name, nv, av, u16Label, cls]) => `
         <tr>
           <td>${escapeHtml(name)}</td>
           <td class="num">${Number(nv ?? 0).toFixed(2)}%</td>
           <td class="num ${cls}">${Number(av ?? 0).toFixed(2)}%</td>
-          <td class="num">${u16}</td>
+          <td class="num">${escapeHtml(u16Label)}</td>
         </tr>`
       )
       .join("");
@@ -203,12 +204,16 @@
   }
 
   function renderSandbox() {
+    const profile =
+      (snapshotData && snapshotData.benchmarks && snapshotData.benchmarks.interactive_policy_profile) ||
+      Engine.DEFAULT_POLICY_PROFILE;
     const sim = Engine.simulateInteractiveRound({
       sybilCount: sandboxState.sybilCount,
       canaryFps: sandboxState.canaryFps,
       enableCommitReveal: sandboxState.enableCommitReveal,
       enableSybilSplit: sandboxState.enableSybilSplit,
       enableCanarySlash: sandboxState.enableCanarySlash,
+      policyProfile: profile,
     });
 
     // Update control labels
@@ -249,21 +254,21 @@
     sybEvBadge.className = `badge ${mult <= 1.0 ? "live" : "warn"}`;
 
     const rows = [
-      ["Honest Symbolic Miner", sim.naiveShares.honest * 100, sim.axiomShares.honest * 100, sim.axiomU16.honest, "pill-good"],
-      ["Heuristic Greedy Miner", sim.naiveShares.heuristic * 100, sim.axiomShares.heuristic * 100, sim.axiomU16.heuristic, ""],
-      ["Mempool Plagiarist", sim.naiveShares.plagiarist * 100, sim.axiomShares.plagiarist * 100, sim.axiomU16.plagiarist, sim.axiomShares.plagiarist === 0 ? "pill-good" : "pill-bad"],
-      [`${sandboxState.sybilCount}-Hotkey Sybil Coalition`, sim.naiveShares.sybil_coalition * 100, sim.axiomShares.sybil_coalition * 100, sim.axiomU16.sybil_coalition, sim.axiomShares.sybil_coalition < sim.axiomShares.honest ? "pill-good" : "pill-bad"],
-      [`Canary Spammer (${sandboxState.canaryFps} FP)`, sim.naiveShares.canary_spammer * 100, sim.axiomShares.canary_spammer * 100, sim.axiomU16.canary_spammer, sim.axiomShares.canary_spammer < 0.05 ? "pill-good" : "pill-bad"],
+      ["Honest Symbolic Miner", sim.naiveShares.honest * 100, sim.axiomShares.honest * 100, String(sim.axiomU16.honest), "pill-good"],
+      ["Heuristic Greedy Miner", sim.naiveShares.heuristic * 100, sim.axiomShares.heuristic * 100, String(sim.axiomU16.heuristic), ""],
+      ["Mempool Plagiarist", sim.naiveShares.plagiarist * 100, sim.axiomShares.plagiarist * 100, String(sim.axiomU16.plagiarist), sim.axiomShares.plagiarist === 0 ? "pill-good" : "pill-bad"],
+      [`${sandboxState.sybilCount}-Hotkey Sybil Coalition`, sim.naiveShares.sybil_coalition * 100, sim.axiomShares.sybil_coalition * 100, `${sim.axiomU16.sybil_per_hotkey}/hk × ${sandboxState.sybilCount}`, sim.axiomShares.sybil_coalition < sim.axiomShares.honest ? "pill-good" : "pill-bad"],
+      [`Canary Spammer (${sandboxState.canaryFps} FP)`, sim.naiveShares.canary_spammer * 100, sim.axiomShares.canary_spammer * 100, String(sim.axiomU16.canary_spammer), sim.axiomShares.canary_spammer < 0.05 ? "pill-good" : "pill-bad"],
     ];
 
     el("sandbox-tbody").innerHTML = rows
       .map(
-        ([name, nv, av, u16, cls]) => `
+        ([name, nv, av, u16Label, cls]) => `
         <tr>
           <td>${escapeHtml(name)}</td>
           <td class="num">${nv.toFixed(2)}%</td>
           <td class="num ${cls}">${av.toFixed(2)}%</td>
-          <td class="num">${u16}</td>
+          <td class="num">${escapeHtml(u16Label)}</td>
         </tr>`
       )
       .join("");

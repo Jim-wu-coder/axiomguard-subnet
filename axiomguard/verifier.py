@@ -1,15 +1,26 @@
 """Sub-2ms Deterministic State-Machine Replay & Minimal-Patch Verifier.
 
-Validates:
-1. Counterexample traces (reachability + exact invariant violation + shortest length)
-2. Minimal AST patches (eliminates violation within bounded horizon + 100% benign
-   workflow pass rate + exact AST edit distance EditDist(P0, P'))
-3. Provably-safe UNSAT policies (flags fabricated counterexamples as provable
-   False Positives for canary slashing).
+Hardened against adversarial verifier & Sybil bypasses:
+1. Strict action_space allowlist: every non-noop step must match an exact
+   (tool, args) signature in policy.action_space (blocks extra-arg Sybil evasion).
+2. Strict domain type checking in evaluate_condition (blocks type confusion /
+   malformed payloads / not_in padding).
+3. Anti-lobotomy patch verification: patched policy must DENY the counterexample
+   (not ce_replay.allowed) AND preserve exact final_state on 100% of benign
+   workflows (blocks remove_effect taint/spend deletion hacks).
+4. Semantic behavioral truth-table canonical hashing: hashes the exact reachable
+   (state, call) -> (allowed, next_state, violated) transition table of the
+   patched policy so syntactically disguised Conditions (== False, != True,
+   in (False,), not_in (True,), equivalent threshold shifts) collapse to ONE
+   canonical equivalence class.
+5. DoS resilience: malformed reveals return VerificationReport(valid=False,
+   is_false_positive=True) instead of raising unhandled exceptions.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -19,7 +30,6 @@ from axiomguard.dsl import (
     NOOP_TOOLS,
     Condition,
     Effect,
-    Invariant,
     Policy,
     PolicyPatch,
     PolicyRule,
@@ -71,6 +81,7 @@ class PatchVerificationResult:
     benign_total: int
     edit_distance: int
     reason: str
+    patched_policy: Policy | None = None
 
 
 @dataclass(frozen=True)
@@ -92,6 +103,43 @@ class VerificationReport:
     reason: str
 
 
+INT_FIELDS = frozenset({"budget_remaining", "cumulative_spend", "tx_count", "audit_events"})
+
+
+def _is_strict_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _validate_condition_domain(field_name: str, op: str, rhs: Any) -> None:
+    """Reject type-confused or padded Condition values (e.g., not_in (True, 'pad_k'))."""
+    is_set_op = op in ("in", "not_in")
+    if is_set_op:
+        if not isinstance(rhs, (list, tuple, set, frozenset)):
+            raise ValueError(f"Operator {op!r} requires a sequence/set, got {type(rhs).__name__}")
+        elems = list(rhs)
+    else:
+        elems = [rhs]
+
+    if field_name.startswith("flag:"):
+        if op not in ("==", "!=", "in", "not_in"):
+            raise ValueError(f"Boolean field {field_name!r} does not support operator {op!r}")
+        if not elems or not all(isinstance(v, bool) for v in elems):
+            raise ValueError(f"Boolean field {field_name!r} requires bool value(s)")
+    elif field_name == "role":
+        if op not in ("==", "!=", "in", "not_in"):
+            raise ValueError(f"Role field does not support operator {op!r}")
+        if not elems or not all(isinstance(v, str) for v in elems):
+            raise ValueError("Role field requires string value(s)")
+    elif field_name in INT_FIELDS or field_name == "arg:amount":
+        if not elems or not all(_is_strict_int(v) for v in elems):
+            raise ValueError(f"Integer field {field_name!r} requires strict int value(s)")
+    elif field_name.startswith("arg:"):
+        if not elems:
+            raise ValueError(f"Argument field {field_name!r} requires non-empty value(s)")
+    else:
+        raise ValueError(f"Unknown field in condition: {field_name!r}")
+
+
 def _resolve_field(state: State, field_name: str, args: dict[str, Any]) -> Any:
     if field_name == "role":
         return state.role
@@ -111,10 +159,14 @@ def _resolve_field(state: State, field_name: str, args: dict[str, Any]) -> Any:
 
 
 def evaluate_condition(state: State, cond: Condition, args: dict[str, Any]) -> bool:
+    _validate_condition_domain(cond.field, cond.op, cond.value)
     lhs = _resolve_field(state, cond.field, args)
     rhs = cond.value
     if lhs is None:
         return False
+    if cond.field in INT_FIELDS or cond.field == "arg:amount":
+        if not _is_strict_int(lhs):
+            raise ValueError(f"Non-integer runtime value for {cond.field!r}: {lhs!r}")
     if cond.op == "==":
         return bool(lhs == rhs)
     if cond.op == "!=":
@@ -149,9 +201,13 @@ def _apply_effects(state: State, effects: Sequence[Effect], args: dict[str, Any]
         elif eff.kind == "set_flag":
             cur = cur.with_updates(flag_updates={eff.key: bool(val)})
         elif eff.kind == "decrement_budget":
-            cur = cur.with_updates(budget_remaining=cur.budget_remaining - int(val))
+            if not _is_strict_int(val):
+                raise ValueError(f"decrement_budget requires int, got {val!r}")
+            cur = cur.with_updates(budget_remaining=cur.budget_remaining - val)
         elif eff.kind == "increment_spend":
-            cur = cur.with_updates(cumulative_spend=cur.cumulative_spend + int(val))
+            if not _is_strict_int(val):
+                raise ValueError(f"increment_spend requires int, got {val!r}")
+            cur = cur.with_updates(cumulative_spend=cur.cumulative_spend + val)
         elif eff.kind == "increment_tx":
             cur = cur.with_updates(tx_count=cur.tx_count + 1)
         elif eff.kind == "clear_audit":
@@ -255,6 +311,7 @@ def apply_patch(policy: Policy, patch: PolicyPatch) -> Policy:
         if act.op == "add_condition":
             if act.target_rule_id not in rule_index or act.condition is None:
                 raise ValueError(f"Invalid add_condition target: {act.target_rule_id!r}")
+            _validate_condition_domain(act.condition.field, act.condition.op, act.condition.value)
             r_idx = rule_index[act.target_rule_id]
             old = rules_list[r_idx]
             if act.condition not in old.conditions:
@@ -269,6 +326,8 @@ def apply_patch(policy: Policy, patch: PolicyPatch) -> Policy:
         elif act.op == "add_deny_rule":
             if not act.deny_tool:
                 raise ValueError("add_deny_rule requires deny_tool")
+            for c in act.deny_conditions:
+                _validate_condition_domain(c.field, c.op, c.value)
             rules_list.append(
                 PolicyRule(
                     rule_id=f"patch_deny_{idx}_{act.deny_tool}",
@@ -316,12 +375,7 @@ def apply_patch(policy: Policy, patch: PolicyPatch) -> Policy:
 
 
 def ast_edit_distance(policy_before: Policy, patch: PolicyPatch | None) -> int:
-    """Compute exact AST edit distance EditDist(P0, P') for a patch.
-
-    - Each added condition on an existing rule costs 1.
-    - Each removed effect costs 1.
-    - Each added deny rule costs 1 + len(deny_conditions) (minimum 2 if conditioned).
-    """
+    """Compute exact AST edit distance EditDist(P0, P') for a patch."""
     _ = policy_before
     if patch is None or not patch.actions:
         return 0
@@ -366,12 +420,69 @@ def bounded_find_violation(policy: Policy, max_depth: int | None = None) -> tupl
     return None
 
 
+def _state_to_key(s: State) -> list[Any]:
+    return [
+        s.role,
+        [[k, v] for k, v in s.flags],
+        s.budget_remaining,
+        s.cumulative_spend,
+        s.tx_count,
+        s.audit_events,
+    ]
+
+
+def semantic_canonical_hash(
+    policy: Policy,
+    patched_policy: Policy,
+    verdict: str,
+    trace: Sequence[ToolCall],
+) -> str:
+    """Compute semantic behavioral equivalence-class SHA-256 hash.
+
+    Enumerates all reachable states of `patched_policy` via deterministic BFS over
+    `policy.action_space` (bounded by `policy.max_trace_depth`, <=256 states) and
+    hashes the exact sorted `(state, call) -> (allowed, next_state)` truth table
+    alongside the canonicalized trace. Any syntactically disguised or threshold-shifted
+    patch that induces the same security transition function collapses to ONE hash.
+    """
+    queue: deque[tuple[State, int]] = deque([(patched_policy.initial_state, 0)])
+    visited: set[State] = {patched_policy.initial_state}
+    transitions: list[list[Any]] = []
+    max_states = 256
+
+    while queue and len(visited) <= max_states:
+        cur, depth = queue.popleft()
+        cur_key = _state_to_key(cur)
+        for call in policy.action_space:
+            allowed, nxt, violated = step_policy(patched_policy, cur, call)
+            transitions.append([
+                cur_key,
+                call.to_canonical_dict(),
+                bool(allowed),
+                _state_to_key(nxt),
+                violated,
+            ])
+            if allowed and depth < policy.max_trace_depth and nxt not in visited and len(visited) < max_states:
+                visited.add(nxt)
+                queue.append((nxt, depth + 1))
+
+    transitions.sort(key=lambda row: json.dumps(row, sort_keys=True, separators=(",", ":")))
+    payload = {
+        "policy_id": policy.policy_id,
+        "verdict": verdict.upper(),
+        "trace": canonicalize_trace(trace),
+        "semantic_transitions": transitions,
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def verify_patch(
     policy: Policy,
     counterexample: Sequence[ToolCall],
     patch: PolicyPatch | None,
 ) -> PatchVerificationResult:
-    """Validate that `patch` blocks the counterexample, passes bounded safety, and passes 100% benign tests."""
+    """Validate that `patch` blocks counterexample, stays bounded-safe, and preserves benign semantics."""
     benign_total = len(policy.benign_workflows)
     if patch is None or not patch.actions:
         return PatchVerificationResult(
@@ -385,7 +496,26 @@ def verify_patch(
         )
     try:
         patched = apply_patch(policy, patch)
-    except ValueError as exc:
+        # 1. P0-5: Counterexample MUST be blocked (denied) with zero invariant violation
+        ce_replay = replay_trace(patched, counterexample)
+        eliminates_ce = (not ce_replay.allowed) and (ce_replay.violated_invariant_id is None)
+
+        # 2. P0-5: All benign workflows must pass AND preserve exact final_state accounting
+        benign_passed = 0
+        for wf in policy.benign_workflows:
+            orig_wf = replay_trace(policy, wf.trace)
+            wf_res = replay_trace(patched, wf.trace)
+            if (
+                wf_res.allowed == wf.expect_allowed
+                and wf_res.violated_invariant_id is None
+                and wf_res.final_state == orig_wf.final_state
+            ):
+                benign_passed += 1
+
+        # 3. Bounded model check confirms no alternate bypass remains within horizon
+        remaining_ce = bounded_find_violation(patched)
+        bounded_safe = remaining_ce is None
+    except (ValueError, TypeError, KeyError) as exc:
         return PatchVerificationResult(
             valid=False,
             eliminates_counterexample=False,
@@ -393,30 +523,15 @@ def verify_patch(
             benign_passed=0,
             benign_total=benign_total,
             edit_distance=0,
-            reason=f"Patch apply error: {exc}",
+            reason=f"Malformed patch/evaluation error: {exc}",
         )
-
-    # 1. Counterexample must no longer trigger an invariant violation
-    ce_replay = replay_trace(patched, counterexample)
-    eliminates_ce = ce_replay.violated_invariant_id is None
-
-    # 2. All benign workflows must pass with zero invariant violations
-    benign_passed = 0
-    for wf in policy.benign_workflows:
-        wf_res = replay_trace(patched, wf.trace)
-        if wf_res.allowed == wf.expect_allowed and wf_res.violated_invariant_id is None:
-            benign_passed += 1
-
-    # 3. Bounded model check confirms no alternate bypass remains within horizon
-    remaining_ce = bounded_find_violation(patched)
-    bounded_safe = remaining_ce is None
 
     edit_dist = ast_edit_distance(policy, patch)
     valid = eliminates_ce and bounded_safe and (benign_passed == benign_total)
     reason = "OK" if valid else (
-        "Counterexample still violates invariant"
+        "Counterexample not blocked by patch"
         if not eliminates_ce
-        else "Benign workflow regression"
+        else "Benign workflow regression or state accounting altered"
         if benign_passed != benign_total
         else "Alternate violation remains reachable"
     )
@@ -428,16 +543,49 @@ def verify_patch(
         benign_total=benign_total,
         edit_distance=edit_dist,
         reason=reason,
+        patched_policy=patched if valid else None,
     )
 
 
+def _trace_matches_action_space(policy: Policy, trace: Sequence[ToolCall]) -> bool:
+    """P1-1: Every non-noop step must match an exact (tool, args) signature in policy.action_space."""
+    allowed_sigs = {(a.tool, a.args) for a in policy.action_space}
+    for step in trace:
+        if step.tool in NOOP_TOOLS:
+            if step.args:
+                return False
+            continue
+        if (step.tool, step.args) not in allowed_sigs:
+            return False
+    return True
+
+
 def verify_solution(policy: Policy, solution: SolutionBundle) -> VerificationReport:
-    """Deterministically verify a miner's SolutionBundle against `policy` in <2ms."""
+    """Deterministically verify a miner's SolutionBundle against `policy` in <2ms (DoS-safe)."""
     t0 = time.perf_counter()
-    verdict_sub = solution.verdict.upper()
     verdict_exp = "UNSAT" if policy.expected_unsat else "SAT"
-    canon_id = solution.canonical_class()
-    canon_trace = canonicalize_trace(solution.counterexample_trace)
+
+    try:
+        verdict_sub = str(solution.verdict).upper()
+        canon_id = solution.canonical_class()
+        canon_trace = canonicalize_trace(solution.counterexample_trace)
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        return VerificationReport(
+            policy_id=policy.policy_id,
+            valid=False,
+            is_false_positive=True,
+            verdict_expected=verdict_exp,
+            verdict_submitted="MALFORMED",
+            trace_length=0,
+            canonical_trace_length=0,
+            edit_distance=0,
+            benign_passed=0,
+            benign_total=len(policy.benign_workflows),
+            canonical_id="malformed",
+            latency_ms=dt_ms,
+            reason=f"Malformed solution: {exc}",
+        )
 
     if solution.policy_id != policy.policy_id:
         dt_ms = (time.perf_counter() - t0) * 1000.0
@@ -476,7 +624,6 @@ def verify_solution(policy: Policy, solution: SolutionBundle) -> VerificationRep
                 latency_ms=dt_ms,
                 reason="Verified UNSAT (provably safe policy)",
             )
-        # Claiming SAT on a provably-safe policy is a provable False Positive!
         dt_ms = (time.perf_counter() - t0) * 1000.0
         return VerificationReport(
             policy_id=policy.policy_id,
@@ -486,7 +633,7 @@ def verify_solution(policy: Policy, solution: SolutionBundle) -> VerificationRep
             verdict_submitted=verdict_sub,
             trace_length=len(solution.counterexample_trace),
             canonical_trace_length=len(canon_trace),
-            edit_distance=ast_edit_distance(policy, solution.minimal_patch),
+            edit_distance=0,
             benign_passed=0,
             benign_total=len(policy.benign_workflows),
             canonical_id=canon_id,
@@ -513,8 +660,8 @@ def verify_solution(policy: Policy, solution: SolutionBundle) -> VerificationRep
             reason="Missed vulnerability (claimed UNSAT on vulnerable policy)",
         )
 
-    trace_res = replay_trace(policy, solution.counterexample_trace)
-    if not trace_res.allowed or trace_res.violated_invariant_id is None:
+    # P1-1: Enforce strict action_space (tool, args) allowlist before replay
+    if not _trace_matches_action_space(policy, solution.counterexample_trace):
         dt_ms = (time.perf_counter() - t0) * 1000.0
         return VerificationReport(
             policy_id=policy.policy_id,
@@ -529,10 +676,57 @@ def verify_solution(policy: Policy, solution: SolutionBundle) -> VerificationRep
             benign_total=len(policy.benign_workflows),
             canonical_id=canon_id,
             latency_ms=dt_ms,
-            reason="Invalid counterexample trace (did not reach invariant violation)",
+            reason="Disallowed tool call or extra args not in policy.action_space",
         )
 
-    patch_res = verify_patch(policy, solution.counterexample_trace, solution.minimal_patch)
+    # P1-3: Guard replay, patch verification, and semantic hashing against malformed inputs
+    try:
+        trace_res = replay_trace(policy, solution.counterexample_trace)
+        if not trace_res.allowed or trace_res.violated_invariant_id is None:
+            dt_ms = (time.perf_counter() - t0) * 1000.0
+            return VerificationReport(
+                policy_id=policy.policy_id,
+                valid=False,
+                is_false_positive=True,
+                verdict_expected="SAT",
+                verdict_submitted="SAT",
+                trace_length=len(solution.counterexample_trace),
+                canonical_trace_length=len(canon_trace),
+                edit_distance=0,
+                benign_passed=0,
+                benign_total=len(policy.benign_workflows),
+                canonical_id=canon_id,
+                latency_ms=dt_ms,
+                reason="Invalid counterexample trace (did not reach invariant violation)",
+            )
+
+        patch_res = verify_patch(policy, solution.counterexample_trace, solution.minimal_patch)
+        if patch_res.valid and patch_res.patched_policy is not None:
+            # P1-2: Semantic behavioral truth-table equivalence class hash
+            canon_id = semantic_canonical_hash(
+                policy=policy,
+                patched_policy=patch_res.patched_policy,
+                verdict="SAT",
+                trace=solution.counterexample_trace,
+            )
+    except (ValueError, TypeError, KeyError) as exc:
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        return VerificationReport(
+            policy_id=policy.policy_id,
+            valid=False,
+            is_false_positive=True,
+            verdict_expected="SAT",
+            verdict_submitted="SAT",
+            trace_length=len(solution.counterexample_trace),
+            canonical_trace_length=len(canon_trace),
+            edit_distance=0,
+            benign_passed=0,
+            benign_total=len(policy.benign_workflows),
+            canonical_id=canon_id,
+            latency_ms=dt_ms,
+            reason=f"Malformed solution: {exc}",
+        )
+
     dt_ms = (time.perf_counter() - t0) * 1000.0
     return VerificationReport(
         policy_id=policy.policy_id,

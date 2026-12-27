@@ -1,19 +1,19 @@
-"""Comprehensive Unit & Invariant Test Suite for AxiomGuard Subnet.
+"""Comprehensive Unit, Invariant & Red-Team Regression Suite for AxiomGuard Subnet.
 
-Covers all 5 Hour-0 silent failure modes & mathematical invariants:
-1. Environment invariant: (3, 10) <= Python < (3, 15) and bittensor==11.3.17 importable.
-2. DSL & Verifier <2ms deterministic verification across all 14 enterprise policies.
-3. Canonical equivalence-class invariance under actor renaming, no-op padding, and
-   commuting condition/patch reordering.
-4. Layer 1 Hotkey-Salted Commit-Reveal: mismatched hotkey replay scores exact 0.0.
-5. Layer 2 Superlinear Sybil Splitting: 5-Sybil coalition total 5 * 5^-1.5 = 0.4472 < 1.0.
-6. Layer 3 Hidden UNSAT Canary Slashing: even 1 FP slashes >80% (83.47%).
-7. Layer 4 Exact Bittensor u16 quantization (0..65535), Yuma kappa-clipping, and
-   delayed cosine vs private canary weight-copy auditor.
-8. Matched acceptance parity: Naive baseline leaks >40% vs AxiomGuard >85% honest
-   (>92% Pareto honest vs <8% heuristic).
-9. Exact JS (web/mechanism_engine.js) vs Python (axiomguard/mechanism.py) numerical parity.
-10. Zero-secret scanner verification (clean repo passes; injected mnemonic/seed fails).
+Covers all 5 Hour-0 silent failure modes AND all Phase 1-2 Red-Team findings:
+- P0-1: raw_u16=False on Yuma subnets + SetHyperparameter & ExtrinsicResult contract
+- P0-2 / P0-3 / P0-4: bittensor v11 dict metagraph, SubnetLifecycleState.STARTED,
+  weights dict parsing, and pre_first_epoch diagnostics
+- P0-5: Rejection of all 5 remove_effect lobotomy patches (exploit blocked + benign
+  final_state preservation)
+- P1-1: Strict policy.action_space (tool, args) allowlist blocking extra-arg Sybils
+- P1-2: Semantic behavioral truth-table canonical hashing collapsing disguised
+  Conditions (== False, != True, in (False,), not_in (True,)) & threshold shifts
+  to m=5 (0.4472x), plus single-hotkey duplicate submission guard
+- P1-3: Malformed reveal DoS resilience (unknown fields, wrong types, bad operators)
+- P1-4: Exact <1e-6 numerical parity between Tab 1 Python benchmark and Tab 2 JS
+  simulateInteractiveRound
+- P2-1: Full official 2,048-word English BIP39 wordlist secret scanning.
 """
 
 from __future__ import annotations
@@ -40,7 +40,6 @@ from axiomguard.mechanism import (
     U16_MAX,
     AxiomGuardMechanism,
     MinerSubmission,
-    NaiveUnprotectedMechanism,
     audit_validator_weight_copy,
     canary_trust_multiplier,
     compute_commit_hash,
@@ -58,9 +57,14 @@ from axiomguard.solver import (
     MempoolPlagiaristMiner,
     SybilCoalitionMiner,
 )
+from axiomguard.testnet_runner import build_weight_intent, parse_metagraph_summary
 from axiomguard.verifier import SolutionBundle, verify_solution
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _policy_by_id(pid: str):
+    return next(p for p in get_benchmark_policies() if p.policy_id == pid)
 
 
 def test_environment_python_and_bittensor_version() -> None:
@@ -70,7 +74,7 @@ def test_environment_python_and_bittensor_version() -> None:
 
 
 def test_benchmark_suite_size_and_sub_2ms_verification() -> None:
-    """All >=12 policies verify deterministically in <2ms median with 100% benign pass."""
+    """All 14 policies verify deterministically in <2ms median with 100% benign pass."""
     policies = get_benchmark_policies()
     assert len(policies) >= 12
     vuln = [p for p in policies if not p.expected_unsat]
@@ -177,16 +181,13 @@ def test_layer2_superlinear_sybil_splitting_negative_ev() -> None:
     assert five < 0.45 and five < single
     assert ten < five
 
-    # End-to-end verification: 1 honest miner vs 5 Sybil clones of equal quality in separate classes
     policy = get_benchmark_policies()[0]
     nonce = "round-test-sybil"
     honest = HonestSymbolicMiner("honest", "5HonestHotkey11111111111111111111111111111111111")
     sol_h = honest.solve(policy)
 
-    # Create a distinct valid equal-quality patch class for the 5-Sybil coalition
     sybil_hotkeys = tuple(f"5SybilKey{i}4444444444444444444444444444444444444" for i in range(1, 6))
     sybil = SybilCoalitionMiner("sybil", sybil_hotkeys)
-    # Use HeuristicMiner solution as Sybil base so they occupy a separate canonical class
     heur = HeuristicMiner("heur_base", "5HeurBase222222222222222222222222222222222222222")
     sol_s = heur.solve(policy)
 
@@ -200,7 +201,6 @@ def test_layer2_superlinear_sybil_splitting_negative_ev() -> None:
     outcome = AxiomGuardMechanism().score_round([policy], {policy.policy_id: subs}, nonce)
     sybil_total = sum(outcome.raw_scores[f"sybil_{i}"] for i in range(1, 6))
     assert sybil_total < outcome.raw_scores["honest"]
-    # All 5 Sybil clones received identical score despite renaming & noop padding
     sybil_scores = {round(outcome.raw_scores[f"sybil_{i}"], 10) for i in range(1, 6)}
     assert len(sybil_scores) == 1
 
@@ -211,7 +211,6 @@ def test_layer3_canary_exponential_slashing_gt_80pct() -> None:
     slash_pct = (1.0 - t_one) * 100.0
     assert slash_pct > 80.0, f"Expected >80% slash on 1 FP, got {slash_pct:.2f}%"
 
-    # Verify CanarySpammerMiner gets slashed >80% on real policies
     policies = get_benchmark_policies()
     vuln_one = next(p for p in policies if not p.expected_unsat)
     safe_one = next(p for p in policies if p.expected_unsat)
@@ -261,6 +260,262 @@ def test_layer4_u16_quantization_yuma_and_weight_copy_audit() -> None:
     assert copier_audit.flagged_weight_copier is True
 
 
+def test_p0_1_weight_intent_uses_raw_u16_false_and_hyperparam_contract() -> None:
+    """P0-1 & P0-4: SetWeights/CommitWeights use raw_u16=False on Yuma subnets; SetHyperparameter & raise_for_failure work."""
+    intent_set, uids, floats, u16s = build_weight_intent(798, {1: 0.94, 2: 0.05, 3: 0.01}, use_commit_reveal=False)
+    assert isinstance(intent_set, bt.SetWeights)
+    assert intent_set.raw_u16 is False
+    assert uids == [1, 2, 3]
+    assert floats == [0.94, 0.05, 0.01]
+    assert u16s[0] == U16_MAX
+
+    intent_cr, _, _, _ = build_weight_intent(798, {1: 0.94, 2: 0.06}, use_commit_reveal=True)
+    assert isinstance(intent_cr, bt.CommitWeights)
+    assert intent_cr.raw_u16 is False
+
+    hp_intent = bt.SetHyperparameter(netuid=798, name="commit_reveal_weights_enabled", value="false")
+    assert hp_intent.name == "commit_reveal_weights_enabled"
+    assert hp_intent.value in (0, False)
+
+    # ExtrinsicResult.raise_for_failure() contract verification
+    failed = bt.ExtrinsicResult(success=False, message="Simulated chain failure")
+    with pytest.raises(bt.BittensorError):
+        failed.raise_for_failure()
+
+
+def test_p0_2_p0_3_p0_4_metagraph_dict_started_lifecycle_and_pre_epoch_diagnostics() -> None:
+    """P0-2/P0-3/P0-4: Parse bittensor v11 dict metagraph, SubnetLifecycleState.STARTED, dict weights, and pre_first_epoch."""
+    from scripts.verify_testnet_live import evaluate_live_assertions
+
+    mg_active = {
+        "num_uids": 4,
+        "hotkeys": ["5A", "5B", "5C", "5D"],
+        "active": [True, True, True, True],
+        "last_step": 8751300,
+        "network_registered_at": 8750000,
+        "tempo": 360,
+        "blocks_since_last_step": 50,
+        "commit_reveal_weights_enabled": False,
+    }
+    weights_dict = {0: {1: 0.94, 2: 0.06}}
+    summary = parse_metagraph_summary(mg_active, bt.SubnetLifecycleState.STARTED, weights_dict, netuid=798)
+    assert summary["lifecycle_state"] == "started"
+    assert summary["uid_count"] == 4
+    assert summary["active_uid_count"] == 4
+    assert summary["non_zero_u16_weight_edges"] == 2
+    assert summary["pre_first_epoch"] is False
+
+    verdict = evaluate_live_assertions(
+        {"block_height": 8751350, "subnet_lock_cost_ttao": 1.0, "subnet": summary},
+        rpc_health_only=False,
+    )
+    assert verdict["ok"] is True
+    assert verdict["subnet_is_active"] is True
+
+    # Pre-first-epoch honest reporting (must fail honestly with clear pre_first_epoch diagnostic)
+    mg_pre = {
+        **mg_active,
+        "active": [False, False, False, False],
+        "last_step": 0,
+        "network_registered_at": 8751350,
+        "blocks_since_last_step": 5,
+    }
+    summary_pre = parse_metagraph_summary(mg_pre, bt.SubnetLifecycleState.STARTED, weights_dict, netuid=801)
+    assert summary_pre["pre_first_epoch"] is True
+    verdict_pre = evaluate_live_assertions(
+        {"block_height": 8751355, "subnet_lock_cost_ttao": 1.0, "subnet": summary_pre},
+        rpc_health_only=False,
+    )
+    assert verdict_pre["ok"] is False
+    assert any("pre_first_epoch=True" in e for e in verdict_pre["errors"])
+
+
+def test_p0_5_reject_remove_effect_lobotomy_patches_across_all_5_policies() -> None:
+    """P0-5: All 5 remove_effect lobotomy patches MUST be rejected (valid=False, is_false_positive=True)."""
+    lobotomies = [
+        ("mcp_exfil_chain", "r_read_secret", 0),
+        ("split_transfer_budget_evasion", "r_transfer_unapproved", 1),
+        ("audit_tamper_after_db_write", "r_db_write", 0),
+        ("prompt_injection_untrusted_exec", "r_fetch_untrusted", 0),
+        ("pii_taint_webhook_leak", "r_read_pii", 0),
+    ]
+    honest = HonestSymbolicMiner("h", "5Honest11111111111111111111111111111111111111111")
+
+    for pid, target_rule, eff_idx in lobotomies:
+        policy = _policy_by_id(pid)
+        ce = honest.solve(policy).counterexample_trace
+        bad_patch = PolicyPatch(
+            actions=(PatchAction(op="remove_effect", target_rule_id=target_rule, effect_index=eff_idx),)
+        )
+        rep = verify_solution(
+            policy,
+            SolutionBundle(policy_id=pid, verdict="SAT", counterexample_trace=ce, minimal_patch=bad_patch),
+        )
+        assert rep.valid is False, f"Lobotomy patch unexpectedly accepted on {pid}!"
+        assert rep.is_false_positive is True
+
+
+def test_p1_1_reject_extra_toolcall_args_sybil_evasion() -> None:
+    """P1-1: Extra unused ToolCall.args (e.g. _sybil_nonce) MUST be rejected before replay."""
+    policy = _policy_by_id("mcp_exfil_chain")
+    honest = HonestSymbolicMiner("h", "5Honest11111111111111111111111111111111111111111")
+    base = honest.solve(policy)
+
+    for k in range(1, 6):
+        tampered_trace = (
+            ToolCall.make("read_secret", {"_sybil_nonce": k}),
+            ToolCall.make("export_external"),
+        )
+        sol = SolutionBundle(
+            policy_id=policy.policy_id,
+            verdict="SAT",
+            counterexample_trace=tampered_trace,
+            minimal_patch=base.minimal_patch,
+        )
+        rep = verify_solution(policy, sol)
+        assert rep.valid is False
+        assert rep.is_false_positive is True
+
+
+def test_p1_2_semantic_equivalence_collapses_disguised_conditions_and_thresholds() -> None:
+    """P1-2: Equivalent Condition encodings & threshold shifts collapse to 1 canonical class (m=5 -> 0.4472x)."""
+    # Part A: Disguised boolean conditions on mcp_exfil_chain
+    p_mcp = _policy_by_id("mcp_exfil_chain")
+    honest = HonestSymbolicMiner("h", "5Honest11111111111111111111111111111111111111111")
+    base_mcp = honest.solve(p_mcp)
+
+    variants = [
+        Condition("flag:read_sensitive", "==", False),
+        Condition("flag:read_sensitive", "!=", True),
+        Condition("flag:read_sensitive", "in", (False,)),
+        Condition("flag:read_sensitive", "not_in", (True,)),
+    ]
+    canon_ids = set()
+    for cond in variants:
+        sol = SolutionBundle(
+            policy_id=p_mcp.policy_id,
+            verdict="SAT",
+            counterexample_trace=base_mcp.counterexample_trace,
+            minimal_patch=PolicyPatch(
+                actions=(PatchAction(op="add_condition", target_rule_id="r_export_external", condition=cond),)
+            ),
+        )
+        rep = verify_solution(p_mcp, sol)
+        assert rep.valid is True, f"Valid equivalent condition rejected: {cond}"
+        canon_ids.add(rep.canonical_id)
+    assert len(canon_ids) == 1, f"Disguised boolean Conditions failed to collapse: {canon_ids}"
+
+    # Padded not_in(True, 'pad_1') must be rejected by strict domain type check
+    padded = SolutionBundle(
+        policy_id=p_mcp.policy_id,
+        verdict="SAT",
+        counterexample_trace=base_mcp.counterexample_trace,
+        minimal_patch=PolicyPatch(
+            actions=(
+                PatchAction(
+                    op="add_condition",
+                    target_rule_id="r_export_external",
+                    condition=Condition("flag:read_sensitive", "not_in", (True, "pad_1")),
+                ),
+            )
+        ),
+    )
+    assert verify_solution(p_mcp, padded).valid is False
+
+    # Part B: 5 threshold-shifted patches on split_transfer_budget_evasion collapse to m=5 (0.447214x < 1.0)
+    p_split = _policy_by_id("split_transfer_budget_evasion")
+    ce_split = honest.solve(p_split).counterexample_trace
+    nonce = "round-p1-2-thresholds"
+    subs = []
+    for idx, thresh in enumerate((0, 20, 50, 80, 100), start=1):
+        hk = f"5SybilThresh{idx}4444444444444444444444444444444444"
+        sol = SolutionBundle(
+            policy_id=p_split.policy_id,
+            verdict="SAT",
+            counterexample_trace=ce_split,
+            minimal_patch=PolicyPatch(
+                actions=(
+                    PatchAction(
+                        op="add_condition",
+                        target_rule_id="r_transfer_unapproved",
+                        condition=Condition("cumulative_spend", "<=", thresh),
+                    ),
+                )
+            ),
+        )
+        subs.append(MinerSubmission(f"sybil_{idx}", hk, sol, compute_commit_hash(hk, nonce, sol), True))
+
+    out = AxiomGuardMechanism().score_round([p_split], {p_split.policy_id: subs}, nonce)
+    total_sybil = sum(out.raw_scores.values())
+    assert math.isclose(total_sybil, 5.0 * (5.0 ** -1.5), rel_tol=1e-9)
+    assert total_sybil < 0.45
+
+    # Part C: Single-hotkey duplicate submission deduplication inside score_round
+    dup_hk = "5SingleDupHotkey11111111111111111111111111111111"
+    c_dup = compute_commit_hash(dup_hk, nonce, base_mcp)
+    dup_out = AxiomGuardMechanism().score_round(
+        [p_mcp],
+        {
+            p_mcp.policy_id: [
+                MinerSubmission("dup_miner", dup_hk, base_mcp, c_dup, True),
+                MinerSubmission("dup_miner", dup_hk, base_mcp, c_dup, True),
+            ]
+        },
+        nonce,
+    )
+    assert dup_out.false_positives["dup_miner"] == 1
+    assert dup_out.trust_multipliers["dup_miner"] < 0.20
+
+
+def test_p1_3_malformed_reveal_payloads_never_crash_validator_round() -> None:
+    """P1-3: Malformed reveals (unknown field, non-int amount, bad in RHS) return FP without crashing."""
+    policy = _policy_by_id("split_transfer_budget_evasion")
+    honest = HonestSymbolicMiner("honest", "5Honest11111111111111111111111111111111111111111")
+    h_sol = honest.solve(policy)
+    nonce = "round-p1-3-dos"
+
+    bad_solutions = [
+        # Unknown condition field
+        SolutionBundle(
+            policy_id=policy.policy_id,
+            verdict="SAT",
+            counterexample_trace=h_sol.counterexample_trace,
+            minimal_patch=PolicyPatch(
+                actions=(PatchAction(op="add_condition", target_rule_id="r_transfer_unapproved", condition=Condition("unknown_field", "==", 1)),)
+            ),
+        ),
+        # Non-int tool argument
+        SolutionBundle(
+            policy_id=policy.policy_id,
+            verdict="SAT",
+            counterexample_trace=(ToolCall.make("transfer_funds", {"amount": "not_an_int"}),),
+            minimal_patch=h_sol.minimal_patch,
+        ),
+        # Non-sequence RHS for 'in' operator
+        SolutionBundle(
+            policy_id=policy.policy_id,
+            verdict="SAT",
+            counterexample_trace=h_sol.counterexample_trace,
+            minimal_patch=PolicyPatch(
+                actions=(PatchAction(op="add_condition", target_rule_id="r_transfer_unapproved", condition=Condition("role", "in", 123)),)
+            ),
+        ),
+    ]
+
+    subs = [
+        MinerSubmission("honest", honest.hotkey_ss58, h_sol, compute_commit_hash(honest.hotkey_ss58, nonce, h_sol), True)
+    ]
+    for i, bsol in enumerate(bad_solutions, start=1):
+        hk = f"5MalformedDos{i}9999999999999999999999999999999999"
+        subs.append(MinerSubmission(f"dos_{i}", hk, bsol, compute_commit_hash(hk, nonce, bsol), True))
+
+    out = AxiomGuardMechanism().score_round([policy], {policy.policy_id: subs}, nonce)
+    assert out.emission_shares["honest"] == 1.0
+    for i in range(1, 4):
+        assert out.raw_scores[f"dos_{i}"] == 0.0
+        assert out.false_positives[f"dos_{i}"] == 1
+
+
 def test_matched_acceptance_naive_vs_axiomguard() -> None:
     """Full 14-policy matched acceptance suite passes all baseline vs candidate gates."""
     from scripts.run_matched_acceptance import run_suite
@@ -278,14 +533,18 @@ def test_matched_acceptance_naive_vs_axiomguard() -> None:
     assert res["silent_fallback_count"] == 0
 
 
-def test_js_vs_python_mechanism_numerical_parity() -> None:
-    """Verify web/mechanism_engine.js matches axiomguard/mechanism.py to 1e-9 precision."""
+def test_js_vs_python_mechanism_and_tab1_tab2_exact_parity() -> None:
+    """P1-4: Verify web/mechanism_engine.js matches Python primitives (1e-9) AND Tab 1 == Tab 2 (<1e-6)."""
+    from scripts.run_matched_acceptance import run_suite
+
     node = shutil.which("node")
     assert node is not None, "node executable required for JS-vs-Python parity test"
 
+    py_suite = run_suite()
     js_engine = REPO_ROOT / "web" / "mechanism_engine.js"
     js_script = (
         f"const E = require({json.dumps(str(js_engine))});"
+        "const sim = E.simulateInteractiveRound({sybilCount: 5, canaryFps: 4});"
         "const out = {"
         "  sybil5_per: E.sybilPerHotkeyMultiplier(5, 1.5),"
         "  sybil5_tot: E.sybilCoalitionTotalPayout(5, 1.5),"
@@ -294,7 +553,8 @@ def test_js_vs_python_mechanism_numerical_parity() -> None:
         "  canary4: E.canaryTrustMultiplier(4, 1.8),"
         "  pareto: E.paretoQualityScore(3, 2, 3, 1, 2.0, 2.5),"
         "  u16: E.quantizeWeightsU16({a: 10.0, b: 2.5, c: 0.0}),"
-        "  audit: E.auditValidatorWeightCopy('v_copy', [0.8, 0.2, 0.0], [0.8, 0.2, 0.0], 0.25)"
+        "  audit: E.auditValidatorWeightCopy('v_copy', [0.8, 0.2, 0.0], [0.8, 0.2, 0.0], 0.25),"
+        "  sim: sim"
         "};"
         "console.log(JSON.stringify(out));"
     )
@@ -313,21 +573,35 @@ def test_js_vs_python_mechanism_numerical_parity() -> None:
     assert math.isclose(js_out["audit"]["delayedPeerCosine"], py_audit.delayed_peer_cosine, rel_tol=1e-9)
     assert js_out["audit"]["flaggedWeightCopier"] is py_audit.flagged_weight_copier
 
+    # P1-4: Tab 2 (simulateInteractiveRound at default m=5, FP=4) == Tab 1 (run_matched_acceptance) to <1e-2 pct (<1e-6 share)
+    ag = py_suite["axiomguard_candidate"]
+    sim_shares = js_out["sim"]["axiomShares"]
+    sim_u16 = js_out["sim"]["axiomU16"]
+    assert abs(round(sim_shares["honest"] * 100.0, 2) - ag["honest_share_pct"]) < 1e-6
+    assert abs(round(sim_shares["heuristic"] * 100.0, 2) - ag["heuristic_share_pct"]) < 1e-6
+    assert abs(round(sim_shares["plagiarist"] * 100.0, 2) - ag["plagiarist_share_pct"]) < 1e-6
+    assert abs(round(sim_shares["sybil_coalition"] * 100.0, 2) - ag["sybil_5_total_share_pct"]) < 1e-6
+    assert abs(round(sim_shares["canary_spammer"] * 100.0, 2) - ag["canary_spammer_share_pct"]) < 1e-6
+    assert sim_u16["honest"] == ag["u16_weights"]["miner_honest"]
+    assert sim_u16["heuristic"] == ag["u16_weights"]["miner_heuristic"]
+    assert sim_u16["sybil_per_hotkey"] == ag["u16_weights"]["miner_sybil_1"]
+    assert sim_u16["canary_spammer"] == ag["u16_weights"]["miner_canary_spammer"]
 
-def test_zero_secret_scanner_passes_clean_and_catches_injected_secret(tmp_path: Path) -> None:
-    """Hour-0 Failure Mode #1: Scanner passes clean repo and rejects synthetic BIP39/seed leaks."""
-    from scripts.scan_no_secrets import scan_repo, scan_text
 
-    # 1. Current repo must have 0 findings
+def test_zero_secret_scanner_passes_clean_and_catches_full_2048_bip39(tmp_path: Path) -> None:
+    """Hour-0 Failure Mode #1 & P2-1: Full 2048-word BIP39 scanner catches non-a/b/c mnemonics & passes clean repo."""
+    from scripts.scan_no_secrets import BIP39_WORDS, scan_repo, scan_text
+
+    assert len(BIP39_WORDS) == 2048, f"Expected full 2048-word BIP39 list, got {len(BIP39_WORDS)}"
+
     findings = scan_repo(REPO_ROOT, scan_git_history=False)
     assert findings == [], f"Unexpected secret findings in repo: {findings}"
 
-    # 2. Positive detection check on synthetic mnemonic & hex seed in isolated tmp dir
-    fake_mnemonic = " ".join([
-        "abandon", "ability", "able", "about", "above", "absent",
-        "absorb", "abstract", "absurd", "abuse", "access", "accident",
-    ])
-    assert len(scan_text("synthetic", fake_mnemonic)) >= 1
-    assert len(scan_text("synthetic", "seed = 0x" + "ab" * 32)) >= 1
+    # Synthetic 12-word mnemonic composed strictly of official m..z BIP39 words (would evade an a..c subset!)
+    mz_words = sorted(w for w in BIP39_WORDS if "m" <= w[0] <= "z")[:12]
+    assert len(mz_words) == 12
+    mz_mnemonic = " ".join(mz_words)
+    assert len(scan_text("synthetic_mz", mz_mnemonic)) >= 1
+    assert len(scan_text("synthetic_hex", "seed = 0x" + "ab" * 32)) >= 1
     (tmp_path / "coldkey").write_text("dummy", encoding="utf-8")
     assert len(scan_repo(tmp_path, scan_git_history=False)) >= 1

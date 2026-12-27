@@ -22,7 +22,7 @@ Manual security audits cost **$15,000–$50,000 per engagement** and cannot keep
 AxiomGuard exhibits the ideal Bittensor subnet computational asymmetry:
 
 - **Miner Work (NP-Hard / PSPACE Bounded Combinatorial Search)**: Discovering the shortest multi-step counterexample trace and synthesizing a sound minimal-edit AST patch (`EditDist(P₀, P′)`) that preserves 100% of benign business workflows is hard and continuously improvable via specialized SAT/SMT, CEGIS, symbolic execution, and learned search heuristics.
-- **Validator Verification (`O(|τ|)` Pure-CPU `< 2 ms`, Objective & Deterministic)**: Replaying a candidate trace and verifying a patched policy against benign workflows and bounded reachability takes **`0.06 ms` median** on commodity CPU (`0 GPU`, `0 closed LLM APIs`, `100%` mathematically objective).
+- **Validator Verification (`O(|τ|)` Pure-CPU `< 2 ms`, Objective & Deterministic)**: Replaying a candidate trace, validating strict benign state preservation, and hashing the patched policy's reachable transition truth table takes **`0.18 ms` median** on commodity CPU (`0 GPU`, `0 closed LLM APIs`, `100%` mathematically objective).
 
 ---
 
@@ -35,7 +35,7 @@ Naive verification subnets fail in production because miners copy revealed answe
 3. **Seeded Hidden UNSAT Canaries**: Provably-safe policies catch false-positive spammers with `exp(-1.8 · FP)` slashing (**83.47% slashed on a single FP**, **99.93%** across 4 FPs).
 4. **Yuma `u16` Parity & Weight-Copy Auditor**: Exact `0..65535` emission quantization paired with delayed peer cosine vs. private canary agreement exposes lazy weight-copying validators.
 
-Result: Honest Pareto-optimal miners climb from **`11.11%`** (Naive baseline, where plagiarist + 5-Sybil siphon `66.67%`) to **`94.12%`** under AxiomGuard.
+Result: Honest Pareto-optimal miners climb from **`11.11%`** (Naive baseline, where plagiarist + 5-Sybil siphon `66.67%`) to **`89.84%`** under AxiomGuard (and **`95.73%` vs `4.27%`** in head-to-head Pareto quality scoring).
 
 ---
 

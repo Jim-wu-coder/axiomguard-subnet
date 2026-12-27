@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Zero-Secret Scanner for Working Tree & Full Git Object History.
 
-Blocks accidental commits of Bittensor coldkeys, hotkeys, BIP39 mnemonics,
-Substrate secret seeds, or .env files. Exits non-zero on ANY finding.
+Blocks accidental commits of Bittensor coldkeys, hotkeys, BIP39 mnemonics
+(using the official full 2,048-word English BIP39 wordlist), Substrate secret
+seeds, or .env files. Exits non-zero on ANY finding.
 """
 
 from __future__ import annotations
@@ -11,7 +12,6 @@ import argparse
 import json
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 BANNED_FILENAME_RE = re.compile(
@@ -28,49 +28,32 @@ SECRET_JSON_KEY_RE = re.compile(
 HEX_SEED_RE = re.compile(r"\b0x[0-9a-fA-F]{64}\b")
 PUBLIC_HASH_ALLOW_RE = re.compile(r"(block_hash|extrinsic_hash|tx_hash|commit_hash)", re.IGNORECASE)
 
-# Curated high-signal BIP39 mnemonic word subset for detecting 12/24-word seed phrases
-BIP39_SAMPLE = frozenset({
+# Fallback sample if eth_account is not installed in a minimal Python runtime
+_FALLBACK_BIP39_WORDS = frozenset({
     "abandon", "ability", "able", "about", "above", "absent", "absorb", "abstract", "absurd", "abuse",
     "access", "accident", "account", "accuse", "achieve", "acid", "acoustic", "acquire", "across", "act",
-    "action", "actor", "actress", "actual", "adapt", "add", "addict", "address", "adjust", "admit",
-    "adult", "advance", "advice", "aerobic", "affair", "afford", "afraid", "again", "age", "agent",
-    "agree", "ahead", "aim", "air", "airport", "aisle", "alarm", "album", "alcohol", "alert",
-    "alien", "all", "alley", "allow", "almost", "alone", "alpha", "already", "also", "alter",
-    "always", "amateur", "amazing", "among", "amount", "amused", "analyst", "anchor", "ancient", "anger",
-    "angle", "angry", "animal", "ankle", "announce", "annual", "another", "answer", "antenna", "antique",
-    "anxiety", "any", "apart", "apology", "appear", "apple", "approve", "april", "arch", "arctic",
-    "area", "arena", "argue", "arm", "armed", "armor", "army", "around", "arrange", "arrest",
-    "arrive", "arrow", "art", "artefact", "artist", "artwork", "ask", "aspect", "assault", "asset",
-    "assist", "assume", "asthma", "athlete", "atom", "attack", "attend", "attitude", "attract", "auction",
-    "audit", "august", "aunt", "author", "auto", "autumn", "average", "avocado", "avoid", "awake",
-    "aware", "away", "awesome", "awful", "awkward", "axis", "baby", "bachelor", "bacon", "badge",
-    "bag", "balance", "balcony", "ball", "bamboo", "banana", "banner", "bar", "barely", "bargain",
-    "barrel", "base", "basic", "basket", "battle", "beach", "bean", "beauty", "because", "become",
-    "beef", "before", "begin", "behave", "behind", "believe", "below", "belt", "bench", "benefit",
-    "best", "betray", "better", "between", "beyond", "bicycle", "bid", "bike", "bind", "biology",
-    "bird", "birth", "bitter", "black", "blade", "blame", "blanket", "blast", "bleak", "bless",
-    "blind", "blood", "blossom", "blouse", "blue", "blur", "blush", "board", "boat", "body",
-    "boil", "bomb", "bone", "bonus", "book", "boost", "border", "boring", "borrow", "boss",
-    "bottom", "bounce", "box", "boy", "bracket", "brain", "brand", "brass", "brave", "bread",
-    "breeze", "brick", "bridge", "brief", "bright", "bring", "brisk", "broccoli", "broken", "bronze",
-    "broom", "brother", "brown", "brush", "bubble", "buddy", "budget", "buffalo", "build", "bulb",
-    "bulk", "bullet", "bundle", "bunker", "burden", "burger", "burst", "bus", "business", "busy",
-    "butter", "buyer", "buzz", "cabbage", "cabin", "cable", "cactus", "cage", "cake", "call",
-    "calm", "camera", "camp", "can", "canal", "cancel", "candy", "cannon", "canoe", "canvas",
-    "canyon", "capable", "capital", "captain", "car", "carbon", "card", "cargo", "carpet", "carry",
-    "cart", "case", "cash", "casino", "castle", "casual", "cat", "catalog", "catch", "category",
-    "cattle", "caught", "cause", "caution", "cave", "ceiling", "celery", "cement", "census", "century",
-    "cereal", "certain", "chair", "chalk", "champion", "change", "chaos", "chapter", "charge", "chase",
-    "chat", "cheap", "check", "cheese", "chef", "cherry", "chest", "chicken", "chief", "child",
-    "chimney", "choice", "choose", "chronic", "chuckle", "chunk", "churn", "cigar", "cinnamon", "circle",
-    "citizen", "city", "civil", "claim", "clap", "clarify", "claw", "clay", "clean", "clerk",
-    "clever", "click", "client", "cliff", "climb", "clinic", "clip", "clock", "clog", "close",
-    "cloth", "cloud", "clown", "club", "clump", "cluster", "clutch", "coach", "coast", "coconut",
-    "code", "coffee", "coil", "coin", "collect", "color", "column", "combine", "come", "comfort",
-    "comic", "common", "company", "concert", "conduct", "confirm", "congress", "connect", "consider", "control",
-    "zoo", "zone", "zero", "zebra", "young", "youth", "yellow", "year", "yard", "wrong", "write",
+    "legal", "winner", "thank", "year", "wave", "sausage", "worth", "useful", "nature", "music",
+    "letter", "advice", "cage", "absurd", "amount", "doctor", "acoustic", "avoid", "letter", "always",
+    "zoo", "zone", "zero", "zebra", "young", "youth", "yellow", "yard", "wrong", "write",
 })
 
+
+def load_bip39_english_wordlist() -> frozenset[str]:
+    """Load the official full 2,048-word English BIP39 wordlist from installed eth_account."""
+    try:
+        import eth_account  # type: ignore
+
+        wl_path = Path(eth_account.__file__).resolve().parent / "hdaccount" / "wordlist" / "english.txt"
+        if wl_path.is_file():
+            words = frozenset(w.strip().lower() for w in wl_path.read_text(encoding="utf-8").splitlines() if w.strip())
+            if len(words) == 2048:
+                return words
+    except Exception:
+        pass
+    return _FALLBACK_BIP39_WORDS
+
+
+BIP39_WORDS: frozenset[str] = load_bip39_english_wordlist()
 MNEMONIC_CANDIDATE_RE = re.compile(r"\b([a-z]{3,8}(?:\s+[a-z]{3,8}){11,23})\b")
 
 
@@ -93,17 +76,20 @@ def scan_text(source_label: str, content: str, *, skip_self: bool = False) -> li
                 "rule": "hex_64_seed",
                 "detail": "Detected 0x 64-hex potential Substrate seed/private key",
             })
-        # Check quoted/raw 12-to-24 lowercase word sequences that look like BIP39 mnemonics
+        # Check raw 12/15/18/21/24-word sequences where 100% of words are in the 2048-word BIP39 list
         for m in MNEMONIC_CANDIDATE_RE.finditer(line):
             words = m.group(1).split()
             if len(words) in (12, 15, 18, 21, 24):
-                hits = sum(1 for w in words if w in BIP39_SAMPLE)
-                if hits >= max(8, int(len(words) * 0.65)):
+                hits = sum(1 for w in words if w in BIP39_WORDS)
+                # With full 2048-word list, real mnemonics match 100% (12/12 or 24/24);
+                # require >=100% match to avoid false positives on natural English prose.
+                required = len(words) if len(BIP39_WORDS) == 2048 else max(8, int(len(words) * 0.65))
+                if hits >= required:
                     findings.append({
                         "source": source_label,
                         "line": str(lineno),
                         "rule": "bip39_mnemonic_pattern",
-                        "detail": f"Detected {len(words)}-word BIP39 mnemonic-like sequence",
+                        "detail": f"Detected {len(words)}-word BIP39 mnemonic sequence ({hits}/{len(words)} words)",
                     })
     return findings
 
@@ -194,6 +180,7 @@ def main() -> int:
         "ok": len(findings) == 0,
         "repo": str(args.repo.resolve()),
         "scan_git_history": args.scan_git_history,
+        "bip39_wordlist_size": len(BIP39_WORDS),
         "finding_count": len(findings),
         "findings": findings,
     }

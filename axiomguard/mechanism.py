@@ -330,17 +330,28 @@ class AxiomGuardMechanism:
         for policy in policies:
             subs = submissions_by_policy.get(policy.policy_id, ())
             valid_entries: list[tuple[MinerSubmission, VerificationReport]] = []
+            seen_hotkeys: set[str] = set()
 
             for sub in subs:
+                # P1-2: Deduplicate submissions by hotkey_ss58 per policy so one hotkey
+                # cannot submit multiple entries in the same round.
+                if sub.hotkey_ss58 in seen_hotkeys:
+                    false_positives[sub.miner_id] += 1
+                    continue
+                seen_hotkeys.add(sub.hotkey_ss58)
+
                 # Layer 1: Hotkey-Salted Commit-Reveal gate
                 if self.enable_commit_reveal:
-                    ok_commit = verify_commit_reveal(
-                        hotkey_ss58=sub.hotkey_ss58,
-                        round_nonce=round_nonce,
-                        solution=sub.solution,
-                        commit_hash=sub.commit_hash,
-                        committed_on_time=sub.committed_on_time,
-                    )
+                    try:
+                        ok_commit = verify_commit_reveal(
+                            hotkey_ss58=sub.hotkey_ss58,
+                            round_nonce=round_nonce,
+                            solution=sub.solution,
+                            commit_hash=sub.commit_hash,
+                            committed_on_time=sub.committed_on_time,
+                        )
+                    except (ValueError, TypeError, KeyError, AttributeError):
+                        ok_commit = False
                     if not ok_commit:
                         plagiarism_blocks[sub.miner_id] += 1
                         continue

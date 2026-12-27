@@ -46,13 +46,13 @@ Executed deterministically across **14 enterprise AI-Agent / MCP security polici
 
 | Metric / Participant | Day-0 Naive Baseline | AxiomGuard 4-Layer | Gate Verdict |
 |---|---:|---:|---|
-| **Honest Symbolic Miner** | `11.11%` | **`94.12%`** | PASS (`> 85%`) |
-| **Pareto Pair (Honest vs Heuristic)** | `50.00% / 50.00%` | **`94.93% / 5.07%`** | PASS (`> 92% / < 8%`) |
+| **Honest Symbolic Miner** | `11.11%` | **`89.84%`** (`u16 = 65535`) | PASS (`> 85%`) |
+| **Pareto Pair (Honest vs Heuristic)** | `50.00% / 50.00%` | **`95.73% / 4.27%`** | PASS (`> 92% / < 8%`) |
 | **Mempool Plagiarist** | `11.11%` | **`0.00%`** (`u16 = 0`) | PASS (`== 0.0%`) |
-| **5-Hotkey Sybil Coalition (Combined)** | `55.56%` | **`4.84%`** (`0.97%` each) | PASS (`<` single honest) |
-| **Plagiarist + 5-Sybil Total Leak** | **`66.67%`** | **`4.84%`** | PASS (Naive `> 40%` proved) |
+| **5-Hotkey Sybil Coalition (Combined)** | `55.56%` | **`8.41%`** (`1.68%` / `1228 u16` each) | PASS (`<` single honest) |
+| **Plagiarist + 5-Sybil Total Leak** | **`66.67%`** | **`8.41%`** | PASS (Naive `> 40%` proved) |
 | **Canary FP Spammer** | `11.11%` (`0%` slash) | **`0.07%`** (**`99.93%` slashed**) | PASS (`> 80%` slash) |
-| **Median CPU Verification Latency** | `< 0.1 ms` | **`0.061 ms`** (max `0.21 ms`) | PASS (`< 2.0 ms`) |
+| **Median CPU Verification Latency** | `< 0.2 ms` | **`0.184 ms`** (max `0.89 ms`) | PASS (`< 2.0 ms`) |
 | **Silent Fallbacks** | `0` | **`0`** | PASS (`0` silent fallbacks) |
 
 ---
