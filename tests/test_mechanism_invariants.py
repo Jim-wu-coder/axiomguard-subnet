@@ -674,10 +674,14 @@ def test_keepalive_live_uid_score_mapping_and_snapshot_schema(tmp_path: Path) ->
         "lifecycle_state": "started",
         "uid_count": 4,
         "active_uid_count": 4,
+        "active_vector": [True, True, True, True],
         "stale_uids": [],
         "approaching_cutoff_uids": [],
+        "last_update": [8752294, 8752202, 8752206, 8752211],
+        "per_uid_update_age_blocks": [70, 162, 158, 153],
         "activity_cutoff": 5000,
         "validator_permit": [False, False, False, False],
+        "incentives": [0, 0, 0, 0],
         "pre_first_epoch": True,
         "raw_uid0_weights": [[1, 65535], [2, 1225], [3, 51]],
     }
@@ -772,6 +776,7 @@ def _run_stubbed_keepalive_main(
                     "hotkeys": list(hks),
                     "active": list(act),
                     "validator_permit": [False] * len(hks),
+                    "incentives": [0] * len(hks),
                     "last_update": [8752450] * len(hks),
                     "activity_cutoff": 5000,
                     "weights_rate_limit": 100,
@@ -1161,6 +1166,122 @@ def test_subtensor_post_cutoff_semantics_verifier_and_keepalive(monkeypatch: pyt
     assert "stale_alert" in out and isinstance(out["stale_alert"], bool) and out["stale_alert"] is False
     assert "stale_warning" in out and isinstance(out["stale_warning"], bool) and out["stale_warning"] is False
     assert out["miner_past_cutoff_uids"] == [1, 2, 3]
+
+
+def test_p0_1_p0_2_reject_missing_empty_truncated_vectors_and_scalar_overrides() -> None:
+    """Round-2 P0-1 & P0-2 regression tests: zero silent skips on missing/empty/truncated vectors or forged scalars."""
+    from scripts.keepalive_weights import evaluate_keepalive_outcome
+    from scripts.verify_testnet_live import evaluate_live_assertions
+
+    cur_block = 8757700
+    weights_dict = {0: {1: 0.98, 2: 0.018, 3: 0.002}}
+    raw_weights = [(1, 65535), (2, 1225), (3, 51)]
+    healthy_mg = {
+        "num_uids": 4,
+        "hotkeys": ["V", "H", "G", "A"],
+        "active": [True, False, False, False],
+        "validator_permit": [True, False, False, False],
+        "incentives": [0, 64283, 1201, 50],
+        "emission": [147600824040, 144781847326, 2706305943, 112670632],
+        "last_update": [cur_block - 12, cur_block - 5500, cur_block - 5496, cur_block - 5491],
+        "activity_cutoff": 5000,
+        "weights_rate_limit": 100,
+        "tempo": 360,
+        "last_step": 8757512,
+        "network_registered_at": 8752192,
+        "blocks_since_last_step": 188,
+        "commit_reveal_weights_enabled": False,
+    }
+    base = parse_metagraph_summary(
+        healthy_mg,
+        bt.SubnetLifecycleState.STARTED,
+        weights_dict,
+        netuid=801,
+        current_block=cur_block,
+        raw_uid0_weights=raw_weights,
+    )
+
+    def _assert_both_fail(mutated_summary: dict, *, expect_stale_alert: bool | None = None) -> None:
+        v = evaluate_live_assertions(
+            {"block_height": cur_block, "subnet_lock_cost_ttao": 1.0, "subnet": mutated_summary},
+            rpc_health_only=False,
+        )
+        k = evaluate_keepalive_outcome(
+            dry_run=True,
+            mapping_ok=True,
+            mapping_errors=[],
+            weight_submission={"plan_ok": True},
+            summary=mutated_summary,
+            expected_uids=[1, 2, 3],
+            expected_u16_weights=[65535, 1225, 51],
+        )
+        assert v["ok"] is False, f"Verifier unexpectedly passed: {v}"
+        assert k["ok"] is False, f"Keepalive unexpectedly passed: {k}"
+        if expect_stale_alert is not None:
+            assert k["stale_alert"] is expect_stale_alert
+
+    # 1. P0-1: Post-epoch missing / None / empty / truncated incentives MUST fail even with forged precomputed UIDs
+    for bad_inc in (None, [], [0, 64283]):
+        s = {**base, "incentives": bad_inc, "non_zero_miner_incentive_uids": [1, 2, 3]}
+        if bad_inc is None:
+            s_missing = dict(base)
+            s_missing.pop("incentives", None)
+            _assert_both_fail(s_missing)
+        _assert_both_fail(s)
+
+    # 2. P0-2: Missing / empty / truncated active_vector MUST fail even with active_uid_count=1 & active_validator_count=1
+    for bad_act in (None, [], [True]):
+        s = {**base, "active_vector": bad_act, "active_uid_count": 1, "active_validator_count": 1}
+        _assert_both_fail(s)
+
+    # 3. P0-2: Missing / empty / truncated validator_permit MUST fail for BOTH pre_first_epoch=False and pre_first_epoch=True
+    for pre_flag in (False, True):
+        for bad_vp in (None, [], [True]):
+            s = {
+                **base,
+                "pre_first_epoch": pre_flag,
+                "validator_permit": bad_vp,
+                "permitted_validator_uids": [0],
+                "active_validator_count": 1,
+            }
+            _assert_both_fail(s)
+
+    # 4. P0-2: Missing / empty / truncated last_update or per_uid_update_age_blocks, or activity_cutoff <= 0 MUST fail
+    for bad_lu in (None, [], [cur_block - 12]):
+        _assert_both_fail({**base, "last_update": bad_lu})
+    for bad_ages in (None, [], [12]):
+        _assert_both_fail({**base, "per_uid_update_age_blocks": bad_ages})
+    for bad_cut in (0, -1, None):
+        _assert_both_fail({**base, "activity_cutoff": bad_cut})
+
+    # parse_metagraph_summary with block_ref <= 0 must NOT fabricate 0 ages
+    no_block_summary = parse_metagraph_summary(
+        healthy_mg,
+        bt.SubnetLifecycleState.STARTED,
+        weights_dict,
+        netuid=801,
+        current_block=0,
+        raw_uid0_weights=raw_weights,
+    )
+    assert no_block_summary["per_uid_update_age_blocks"] == []
+    _assert_both_fail(no_block_summary)
+
+    # 5. P0-2: Stale or inactive validator hidden behind empty/forged precomputed scalar overrides MUST fail
+    hidden_stale = {
+        **base,
+        "per_uid_update_age_blocks": [5100, 5500, 5496, 5491],
+        "stale_uids": [],
+        "validator_stale_uids": [],
+    }
+    _assert_both_fail(hidden_stale, expect_stale_alert=True)
+
+    hidden_inactive = {
+        **base,
+        "active_vector": [False, True, True, True],
+        "active_uid_count": 3,
+        "active_validator_count": 1,
+    }
+    _assert_both_fail(hidden_inactive)
 
 
 def test_p1_2_js_engine_rejects_truncated_and_mismatched_policy_profile() -> None:

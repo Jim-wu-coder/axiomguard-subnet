@@ -12,10 +12,12 @@ Two modes:
    - uid_count >= min_uids (default 4)
    - active_uid_count >= min_active (default 1)
    - non_zero_u16_weight_edges >= min_edges (default 3)
+   - Validated per-UID vectors (`active_vector`, `validator_permit`, `last_update`,
+     `per_uid_update_age_blocks`) with exact length `uid_count` and `activity_cutoff > 0`
    - Post-epoch (pre_first_epoch == False):
-     - active_validator_count >= 1 (at least 1 active permitted validator)
+     - active_validator_count >= 1 (derived directly from validated vectors)
      - validator_stale_uids == [] (no permitted validator past activity_cutoff)
-     - len(non_zero_miner_incentive_uids) >= min_edges (when incentives are present)
+     - len(incentives) == uid_count and len(non_zero_miner_incentive_uids) >= min_edges
 
 Subtensor Yuma Activity-Cutoff Semantics (`pallets/subtensor/src/epoch/run_epoch.rs`):
 - `LastUpdate` only updates on `set_weights`/`commit_weights` (never on `serve_axon`),
@@ -84,34 +86,92 @@ def evaluate_live_assertions(
         if edges < min_edges:
             errors.append(f"non_zero_u16_weight_edges < {min_edges} (got {edges})")
 
-        active_vec = list(sub.get("active_vector") or [])
-        val_permits = list(sub.get("validator_permit") or [])
-        if "permitted_validator_uids" in sub:
-            permitted_validators = list(sub.get("permitted_validator_uids") or [])
-        else:
-            permitted_validators = [uid for uid, p in enumerate(val_permits) if p]
+        active_vec_raw = sub.get("active_vector")
+        active_vec = (
+            [bool(a) for a in active_vec_raw]
+            if isinstance(active_vec_raw, (list, tuple))
+            else []
+        )
+        val_permits_raw = sub.get("validator_permit")
+        val_permits = (
+            [bool(p) for p in val_permits_raw]
+            if isinstance(val_permits_raw, (list, tuple))
+            else []
+        )
+        last_update_raw = sub.get("last_update")
+        last_update = (
+            [int(u) for u in last_update_raw]
+            if isinstance(last_update_raw, (list, tuple))
+            else []
+        )
+        per_uid_ages_raw = sub.get("per_uid_update_age_blocks")
+        per_uid_ages = (
+            [int(a) for a in per_uid_ages_raw]
+            if isinstance(per_uid_ages_raw, (list, tuple))
+            else []
+        )
+        raw_cutoff = sub.get("activity_cutoff")
+        activity_cutoff = 0 if raw_cutoff is None else int(raw_cutoff)
+
+        if uid_count > 0:
+            if len(active_vec) != uid_count:
+                errors.append(
+                    f"active_vector length mismatch: expected {uid_count}, got {len(active_vec)}"
+                )
+            else:
+                derived_active_count = sum(1 for a in active_vec if a)
+                if derived_active_count != active_uid_count:
+                    errors.append(
+                        f"active_uid_count mismatch: summary={active_uid_count} vs "
+                        f"active_vector={derived_active_count}"
+                    )
+            if len(val_permits) != uid_count:
+                errors.append(
+                    f"validator_permit length mismatch: expected {uid_count}, got {len(val_permits)}"
+                )
+            if len(last_update) != uid_count:
+                errors.append(
+                    f"last_update length mismatch: expected {uid_count}, got {len(last_update)}"
+                )
+            if len(per_uid_ages) != uid_count:
+                errors.append(
+                    f"per_uid_update_age_blocks length mismatch: expected {uid_count}, got {len(per_uid_ages)}"
+                )
+        if activity_cutoff <= 0:
+            errors.append(f"activity_cutoff must be > 0 (got {activity_cutoff})")
+
+        permitted_validators = [uid for uid, p in enumerate(val_permits) if p]
         permitted_set = set(permitted_validators)
+        active_validator_count = sum(
+            1 for uid in permitted_validators if uid < len(active_vec) and active_vec[uid]
+        )
 
-        if "active_validator_count" in sub:
-            active_validator_count = int(sub.get("active_validator_count", 0))
-        else:
-            active_validator_count = sum(
-                1 for uid in permitted_validators if uid < len(active_vec) and bool(active_vec[uid])
-            )
-
-        if "validator_stale_uids" in sub:
-            validator_stale_uids = list(sub.get("validator_stale_uids") or [])
-        else:
-            validator_stale_uids = [
-                uid for uid in (sub.get("stale_uids") or []) if uid in permitted_set
+        derived_stale_uids = (
+            [uid for uid, age in enumerate(per_uid_ages) if age >= activity_cutoff]
+            if uid_count > 0 and len(per_uid_ages) == uid_count and activity_cutoff > 0
+            else []
+        )
+        derived_approaching_uids = (
+            [
+                uid
+                for uid, age in enumerate(per_uid_ages)
+                if age >= int(activity_cutoff * 0.75) and age < activity_cutoff
             ]
+            if uid_count > 0 and len(per_uid_ages) == uid_count and activity_cutoff > 0
+            else []
+        )
+        explicit_stale_uids = [int(u) for u in (sub.get("stale_uids") or [])]
+        explicit_approaching_uids = [int(u) for u in (sub.get("approaching_cutoff_uids") or [])]
 
-        if "validator_approaching_cutoff_uids" in sub:
-            validator_approaching_uids = list(sub.get("validator_approaching_cutoff_uids") or [])
-        else:
-            validator_approaching_uids = [
-                uid for uid in (sub.get("approaching_cutoff_uids") or []) if uid in permitted_set
-            ]
+        stale_uid_set = set(derived_stale_uids) | set(explicit_stale_uids)
+        approaching_uid_set = (
+            set(derived_approaching_uids) | set(explicit_approaching_uids)
+        ) - stale_uid_set
+
+        validator_stale_uids = [uid for uid in permitted_validators if uid in stale_uid_set]
+        validator_approaching_uids = [
+            uid for uid in permitted_validators if uid in approaching_uid_set
+        ]
 
         if sub.get("pre_first_epoch"):
             warnings.append(
@@ -127,19 +187,26 @@ def evaluate_live_assertions(
                 )
             if validator_stale_uids:
                 errors.append(
-                    f"Permitted validator UIDs past activity_cutoff ({sub.get('activity_cutoff')} blocks): "
+                    f"Permitted validator UIDs past activity_cutoff ({activity_cutoff} blocks): "
                     f"{validator_stale_uids}"
                 )
-            incentives = list(sub.get("incentives") or [])
-            if incentives:
-                if "non_zero_miner_incentive_uids" in sub:
-                    non_zero_miner_inc = list(sub.get("non_zero_miner_incentive_uids") or [])
-                else:
-                    non_zero_miner_inc = [
-                        uid
-                        for uid, inc in enumerate(incentives)
-                        if uid not in permitted_set and int(inc) > 0
-                    ]
+            incentives_raw = sub.get("incentives")
+            incentives = (
+                [int(v) for v in incentives_raw]
+                if isinstance(incentives_raw, (list, tuple))
+                else []
+            )
+            if len(incentives) != uid_count:
+                errors.append(
+                    f"incentives length mismatch: expected {uid_count}, got {len(incentives)} "
+                    f"(incentives={incentives})"
+                )
+            else:
+                non_zero_miner_inc = [
+                    uid
+                    for uid, inc in enumerate(incentives)
+                    if uid not in permitted_set and inc > 0
+                ]
                 if len(non_zero_miner_inc) < min_edges:
                     errors.append(
                         f"non_zero_miner_incentive_uids < {min_edges} "
@@ -148,12 +215,12 @@ def evaluate_live_assertions(
 
         if validator_approaching_uids:
             warnings.append(
-                f"Permitted validator UIDs approaching activity_cutoff ({sub.get('activity_cutoff')} blocks): "
+                f"Permitted validator UIDs approaching activity_cutoff ({activity_cutoff} blocks): "
                 f"{validator_approaching_uids}"
             )
         if validator_stale_uids:
             warnings.append(
-                f"Permitted validator UIDs past activity_cutoff ({sub.get('activity_cutoff')} blocks): "
+                f"Permitted validator UIDs past activity_cutoff ({activity_cutoff} blocks): "
                 f"{validator_stale_uids}"
             )
 

@@ -165,57 +165,125 @@ def evaluate_keepalive_outcome(
     if active_count < 1:
         errors.append(f"Validator activity check failed on post-read: active_uid_count={active_count} (expected >= 1)")
 
-    active_vector = list(summary.get("active_vector") or [])
-    if active_vector and (
-        validator_uid < 0 or validator_uid >= len(active_vector) or not bool(active_vector[validator_uid])
-    ):
+    active_vec_raw = summary.get("active_vector")
+    active_vector = (
+        [bool(a) for a in active_vec_raw]
+        if isinstance(active_vec_raw, (list, tuple))
+        else []
+    )
+    if len(active_vector) != 4:
         errors.append(
-            f"Validator UID {validator_uid} is inactive on post-read (active_vector={active_vector})"
+            f"Exact 4-UID contract violated on post-read: active_vector has length {len(active_vector)} (expected 4)"
         )
+    else:
+        derived_active_count = sum(1 for a in active_vector if a)
+        if derived_active_count != active_count:
+            errors.append(
+                f"active_uid_count mismatch on post-read: summary={active_count} vs "
+                f"active_vector={derived_active_count}"
+            )
+        if validator_uid < 0 or validator_uid >= len(active_vector) or not active_vector[validator_uid]:
+            errors.append(
+                f"Validator UID {validator_uid} is inactive on post-read (active_vector={active_vector})"
+            )
 
-    val_permits = list(summary.get("validator_permit") or [])
-    if not summary.get("pre_first_epoch"):
-        if validator_uid < 0 or validator_uid >= len(val_permits) or not bool(val_permits[validator_uid]):
+    val_permits_raw = summary.get("validator_permit")
+    val_permits = (
+        [bool(p) for p in val_permits_raw]
+        if isinstance(val_permits_raw, (list, tuple))
+        else []
+    )
+    if len(val_permits) != 4:
+        errors.append(
+            f"Exact 4-UID contract violated on post-read: validator_permit has length {len(val_permits)} (expected 4)"
+        )
+    elif not summary.get("pre_first_epoch"):
+        if validator_uid < 0 or validator_uid >= len(val_permits) or not val_permits[validator_uid]:
             errors.append(
                 f"Validator UID {validator_uid} lacks validator_permit on post-read "
                 f"(validator_permit={val_permits})"
             )
-    elif 0 <= validator_uid < len(val_permits) and not bool(val_permits[validator_uid]):
+    elif 0 <= validator_uid < len(val_permits) and not val_permits[validator_uid]:
         warnings.append(
             f"Validator UID {validator_uid} validator_permit=False (pre_first_epoch={summary.get('pre_first_epoch')})."
         )
 
-    stale_uids = list(summary.get("stale_uids") or [])
-    approaching_uids = list(summary.get("approaching_cutoff_uids") or [])
-    permitted_validators = set(
-        summary.get("permitted_validator_uids") or [u for u, p in enumerate(val_permits) if p]
+    last_update_raw = summary.get("last_update")
+    last_update = (
+        [int(u) for u in last_update_raw]
+        if isinstance(last_update_raw, (list, tuple))
+        else []
     )
-    val_stale = [u for u in stale_uids if u == validator_uid or u in permitted_validators]
-    val_approaching = [u for u in approaching_uids if u == validator_uid or u in permitted_validators]
-    if "miner_past_cutoff_uids" in summary:
-        miner_past_cutoff_uids = [
-            u for u in (summary.get("miner_past_cutoff_uids") or []) if u != validator_uid
+    if len(last_update) != 4:
+        errors.append(
+            f"Exact 4-UID contract violated on post-read: last_update has length {len(last_update)} (expected 4)"
+        )
+
+    per_uid_ages_raw = summary.get("per_uid_update_age_blocks")
+    per_uid_ages = (
+        [int(a) for a in per_uid_ages_raw]
+        if isinstance(per_uid_ages_raw, (list, tuple))
+        else []
+    )
+    if len(per_uid_ages) != 4:
+        errors.append(
+            "Exact 4-UID contract violated on post-read: per_uid_update_age_blocks has length "
+            f"{len(per_uid_ages)} (expected 4)"
+        )
+
+    raw_cutoff = summary.get("activity_cutoff")
+    activity_cutoff = 0 if raw_cutoff is None else int(raw_cutoff)
+    if activity_cutoff <= 0:
+        errors.append(f"Invalid activity_cutoff on post-read: {activity_cutoff} (expected > 0)")
+
+    permitted_validators = {u for u, p in enumerate(val_permits) if p}
+    explicit_stale = [int(u) for u in (summary.get("stale_uids") or [])]
+    explicit_approaching = [int(u) for u in (summary.get("approaching_cutoff_uids") or [])]
+
+    derived_stale: list[int] = []
+    derived_approaching: list[int] = []
+    if len(per_uid_ages) == 4 and activity_cutoff > 0:
+        derived_stale = [u for u, age in enumerate(per_uid_ages) if age >= activity_cutoff]
+        derived_approaching = [
+            u
+            for u, age in enumerate(per_uid_ages)
+            if age >= int(activity_cutoff * 0.75) and age < activity_cutoff
         ]
-    else:
-        miner_past_cutoff_uids = [
-            u for u in stale_uids if u != validator_uid and u not in permitted_validators
-        ]
+
+    all_stale = sorted(set(derived_stale) | set(explicit_stale))
+    all_approaching = sorted((set(derived_approaching) | set(explicit_approaching)) - set(all_stale))
+
+    val_stale = [u for u in all_stale if u == validator_uid or u in permitted_validators]
+    val_approaching = [u for u in all_approaching if u == validator_uid or u in permitted_validators]
+    miner_past_cutoff_uids = [
+        u for u in all_stale if u != validator_uid and u not in permitted_validators
+    ]
 
     stale_alert = len(val_stale) > 0
     stale_warning = len(val_approaching) > 0 or stale_alert
     if val_stale:
         errors.append(
-            f"Validator UID(s) exceeded activity_cutoff ({summary.get('activity_cutoff')} blocks): {val_stale}"
+            f"Validator UID(s) exceeded activity_cutoff ({activity_cutoff} blocks): {val_stale}"
         )
     if val_approaching:
         warnings.append(
-            f"Validator UID(s) approaching activity_cutoff ({summary.get('activity_cutoff')} blocks): "
+            f"Validator UID(s) approaching activity_cutoff ({activity_cutoff} blocks): "
             f"{val_approaching}"
         )
 
-    incentives = [int(v) for v in (summary.get("incentives") or [])]
-    if not summary.get("pre_first_epoch") and len(incentives) == 4:
-        if not (incentives[1] > incentives[2] > incentives[3] > 0):
+    incentives_raw = summary.get("incentives")
+    incentives = (
+        [int(v) for v in incentives_raw]
+        if isinstance(incentives_raw, (list, tuple))
+        else []
+    )
+    if not summary.get("pre_first_epoch"):
+        if len(incentives) != 4:
+            errors.append(
+                f"Exact 4-UID contract violated on post-read: incentives has length {len(incentives)} "
+                f"(expected 4, incentives={incentives})"
+            )
+        elif not (incentives[1] > incentives[2] > incentives[3] > 0):
             errors.append(
                 "Live Yuma miner incentive ordering violated on post-read: "
                 f"expected incentives[1] > incentives[2] > incentives[3] > 0, got {incentives}"

@@ -90,7 +90,8 @@ def parse_metagraph_summary(
         last_step = int(mg.get("last_step", 0))
         reg_block = int(mg.get("network_registered_at", 0))
         tempo = int(mg.get("tempo", 360))
-        activity_cutoff = int(mg.get("activity_cutoff", 5000))
+        raw_cutoff = mg.get("activity_cutoff", 5000)
+        activity_cutoff = 0 if raw_cutoff is None else int(raw_cutoff)
         weights_rate_limit = int(mg.get("weights_rate_limit", 100))
         blocks_since_last_step = int(mg.get("blocks_since_last_step", 0))
         commit_reveal_enabled = bool(mg.get("commit_reveal_weights_enabled", False))
@@ -109,16 +110,17 @@ def parse_metagraph_summary(
         last_step = int(getattr(mg, "last_step", 0))
         reg_block = int(getattr(mg, "network_registered_at", 0))
         tempo = int(getattr(mg, "tempo", 360))
-        activity_cutoff = int(getattr(mg, "activity_cutoff", 5000))
+        raw_cutoff = getattr(mg, "activity_cutoff", 5000)
+        activity_cutoff = 0 if raw_cutoff is None else int(raw_cutoff)
         weights_rate_limit = int(getattr(mg, "weights_rate_limit", 100))
         blocks_since_last_step = int(getattr(mg, "blocks_since_last_step", 0))
         commit_reveal_enabled = bool(getattr(mg, "commit_reveal_weights_enabled", False))
         block_ref = int(current_block if current_block is not None else getattr(mg, "block", 0))
         pre_first_epoch = (reg_block > 0) and (last_step < reg_block)
 
-    per_uid_update_age = [
-        max(0, block_ref - lu) if block_ref > 0 else 0 for lu in last_update
-    ]
+    per_uid_update_age = (
+        [max(0, block_ref - lu) for lu in last_update] if block_ref > 0 else []
+    )
     stale_uids = [
         uid for uid, age in enumerate(per_uid_update_age) if activity_cutoff > 0 and age >= activity_cutoff
     ]
