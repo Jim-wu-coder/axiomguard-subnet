@@ -1,23 +1,26 @@
 #!/usr/bin/env python3
-"""Validator UID 0 Weight-Refresh & Per-UID Activity-Cutoff Monitor.
+"""Validator UID 0 Weight-Refresh & Subtensor Yuma Activity-Cutoff Monitor.
 
-Honest scope (Bittensor Subtensor semantics):
+Honest scope (Bittensor Subtensor `pallets/subtensor/src/epoch/run_epoch.rs` semantics):
 - Calling set_weights signed by Validator UID 0 ONLY updates LastUpdate[netuid][0]
-  and refreshes on-chain Weights[netuid, 0]. It does NOT refresh LastUpdate for
-  miner UIDs 1, 2, or 3 (Subtensor checks each UID's LastUpdate independently
-  against activity_cutoff during epoch evaluation).
+  and refreshes on-chain Weights[netuid, 0]. Miners do not call set_weights, so after
+  activity_cutoff (5,000 blocks, ~16.67h) Subtensor naturally sets active[miner] = False
+  while continuing to distribute live Yuma incentives & emissions as long as Validator UID 0
+  remains active with validator_permit[0] == True.
 - Strict 4-UID Operator Identity Contract (pinned to NetUID 801 deployment):
   - Requires exact metagraph size len(hotkeys) == 4 (rejects missing or extra UIDs).
   - Pins exact role-to-UID order:
       UID 0 = validator, UID 1 = miner_honest, UID 2 = miner_heuristic, UID 3 = miner_adversary
     (rejects swapped roles such as H,V,G,A on BOTH pre-write AND post-read metagraphs!).
-  - Verifies exact per-role activity vector [True, True, True, True] on post-read.
-  - Monitors per-UID LastUpdate age vs activity_cutoff and validator_permit,
-    emitting explicit stale_warning alerts before cutoff.
-  - In --dry-run mode, fails non-zero if plan_ok is False or ANY identity/lifecycle/stale check fails.
+  - Verifies Validator UID 0 is active (active_vector[0] is True, active_uid_count >= 1),
+    holds validator_permit[0] == True post-epoch, and live Yuma miner incentives obey
+    strict ranking incentives[1] > incentives[2] > incentives[3] > 0.
+  - Scopes stale_alert and stale_warning strictly to Validator UID 0 (and any permitted
+    validators), surfacing miner_past_cutoff_uids transparently without false alerts.
+  - In --dry-run mode, fails non-zero if plan_ok is False or ANY identity/lifecycle/validator check fails.
   - In live mode, executes SetWeights (raw_u16=False) and re-reads metagraph role identities,
-    lifecycle_state, active vector, and raw SubtensorModule.Weights[netuid, 0], failing non-zero
-    on any mismatch.
+    lifecycle_state, validator activity/permit, Yuma incentives, and raw SubtensorModule.Weights[netuid, 0],
+    failing non-zero on any mismatch.
 
 Usage:
   ../.venv/bin/python scripts/keepalive_weights.py --netuid 801 [--dry-run]
@@ -159,34 +162,64 @@ def evaluate_keepalive_outcome(
     active_count = int(summary.get("active_uid_count", 0))
     if uid_count != 4:
         errors.append(f"Exact 4-UID contract violated on post-read: uid_count={uid_count} (expected exactly 4)")
-    if active_count != 4:
-        errors.append(f"Exact 4-UID contract violated on post-read: active_uid_count={active_count} (expected exactly 4)")
+    if active_count < 1:
+        errors.append(f"Validator activity check failed on post-read: active_uid_count={active_count} (expected >= 1)")
 
     active_vector = list(summary.get("active_vector") or [])
-    expected_active = [True, True, True, True]
-    if active_vector and [bool(x) for x in active_vector] != expected_active:
+    if active_vector and (
+        validator_uid < 0 or validator_uid >= len(active_vector) or not bool(active_vector[validator_uid])
+    ):
         errors.append(
-            f"Per-role activity vector mismatch on post-read: got {active_vector}, expected {expected_active}"
+            f"Validator UID {validator_uid} is inactive on post-read (active_vector={active_vector})"
+        )
+
+    val_permits = list(summary.get("validator_permit") or [])
+    if not summary.get("pre_first_epoch"):
+        if validator_uid < 0 or validator_uid >= len(val_permits) or not bool(val_permits[validator_uid]):
+            errors.append(
+                f"Validator UID {validator_uid} lacks validator_permit on post-read "
+                f"(validator_permit={val_permits})"
+            )
+    elif 0 <= validator_uid < len(val_permits) and not bool(val_permits[validator_uid]):
+        warnings.append(
+            f"Validator UID {validator_uid} validator_permit=False (pre_first_epoch={summary.get('pre_first_epoch')})."
         )
 
     stale_uids = list(summary.get("stale_uids") or [])
     approaching_uids = list(summary.get("approaching_cutoff_uids") or [])
-    stale_alert = len(stale_uids) > 0
-    if stale_uids:
+    permitted_validators = set(
+        summary.get("permitted_validator_uids") or [u for u, p in enumerate(val_permits) if p]
+    )
+    val_stale = [u for u in stale_uids if u == validator_uid or u in permitted_validators]
+    val_approaching = [u for u in approaching_uids if u == validator_uid or u in permitted_validators]
+    if "miner_past_cutoff_uids" in summary:
+        miner_past_cutoff_uids = [
+            u for u in (summary.get("miner_past_cutoff_uids") or []) if u != validator_uid
+        ]
+    else:
+        miner_past_cutoff_uids = [
+            u for u in stale_uids if u != validator_uid and u not in permitted_validators
+        ]
+
+    stale_alert = len(val_stale) > 0
+    stale_warning = len(val_approaching) > 0 or stale_alert
+    if val_stale:
         errors.append(
-            f"Stale UIDs exceeded activity_cutoff ({summary.get('activity_cutoff')} blocks): {stale_uids}"
+            f"Validator UID(s) exceeded activity_cutoff ({summary.get('activity_cutoff')} blocks): {val_stale}"
         )
-    if approaching_uids:
+    if val_approaching:
         warnings.append(
-            f"UIDs approaching activity_cutoff ({summary.get('activity_cutoff')} blocks): {approaching_uids}. "
-            "Note: validator set_weights only refreshes Validator UID 0; miner UIDs require their own activity."
+            f"Validator UID(s) approaching activity_cutoff ({summary.get('activity_cutoff')} blocks): "
+            f"{val_approaching}"
         )
 
-    val_permits = list(summary.get("validator_permit") or [])
-    if validator_uid < len(val_permits) and not val_permits[validator_uid]:
-        warnings.append(
-            f"Validator UID {validator_uid} validator_permit=False (pre_first_epoch={summary.get('pre_first_epoch')})."
-        )
+    incentives = [int(v) for v in (summary.get("incentives") or [])]
+    if not summary.get("pre_first_epoch") and len(incentives) == 4:
+        if not (incentives[1] > incentives[2] > incentives[3] > 0):
+            errors.append(
+                "Live Yuma miner incentive ordering violated on post-read: "
+                f"expected incentives[1] > incentives[2] > incentives[3] > 0, got {incentives}"
+            )
 
     if dry_run:
         plan_ok = bool(weight_submission.get("plan_ok", False))
@@ -212,7 +245,8 @@ def evaluate_keepalive_outcome(
         "post_mapping_ok": post_mapping_ok if post_mapping_ok is not None else mapping_ok,
         "lifecycle_ok": lifecycle_ok,
         "stale_alert": stale_alert,
-        "stale_warning": len(approaching_uids) > 0 or stale_alert,
+        "stale_warning": stale_warning,
+        "miner_past_cutoff_uids": miner_past_cutoff_uids,
         "errors": errors,
         "warnings": warnings,
     }
@@ -250,8 +284,14 @@ def run_keepalive(
             "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "netuid": netuid,
             "dry_run": dry_run,
-            "scope_note": "Refreshes Validator UID 0 weight freshness & monitors per-UID LastUpdate age vs activity_cutoff.",
+            "scope_note": (
+                "Refreshes Validator UID 0 weight freshness & audits Validator UID 0 activity_cutoff "
+                "and live Yuma miner incentives."
+            ),
             "role_uids": role_uids,
+            "miner_past_cutoff_uids": [],
+            "stale_warning": False,
+            "stale_alert": False,
             "errors": map_errors,
             "warnings": [],
         }
@@ -329,15 +369,18 @@ def run_keepalive(
         "netuid": netuid,
         "dry_run": dry_run,
         "scope_note": (
-            "Refreshes Validator UID 0 LastUpdate & on-chain Weights[netuid, 0], and audits per-UID "
-            "LastUpdate age vs activity_cutoff. Does NOT refresh miner UIDs 1/2/3."
+            "Refreshes Validator UID 0 LastUpdate & on-chain Weights[netuid, 0], audits Validator UID 0 "
+            "activity_cutoff/permit and live Yuma miner incentive ranking. Miners do not call set_weights "
+            "and continue earning live Yuma incentives post-cutoff per Subtensor run_epoch.rs."
         ),
         "role_uids": role_uids,
         "post_role_uids": post_role_uids,
         "uid_scores": uid_scores,
         "weight_submission": res,
         "subnet_summary": summary,
+        "miner_past_cutoff_uids": eval_out["miner_past_cutoff_uids"],
         "stale_warning": eval_out["stale_warning"],
+        "stale_alert": eval_out["stale_alert"],
         "errors": eval_out["errors"],
         "warnings": eval_out["warnings"],
     }

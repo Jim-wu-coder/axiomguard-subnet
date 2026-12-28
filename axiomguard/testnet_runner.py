@@ -77,6 +77,14 @@ def parse_metagraph_summary(
         active_vec = [bool(a) for a in (mg.get("active") or [])]
         validator_permit = [bool(p) for p in (mg.get("validator_permit") or [])]
         last_update = [int(u) for u in (mg.get("last_update") or [])]
+        raw_incentives = mg.get("incentives")
+        if raw_incentives is None:
+            raw_incentives = mg.get("incentive")
+        incentives = [int(v) for v in (raw_incentives or [])]
+        raw_emissions = mg.get("emission")
+        if raw_emissions is None:
+            raw_emissions = mg.get("emissions")
+        emissions = [int(v) for v in (raw_emissions or [])]
         uid_count = int(mg.get("num_uids", len(hotkeys)))
         active_count = sum(1 for a in active_vec if a)
         last_step = int(mg.get("last_step", 0))
@@ -94,6 +102,8 @@ def parse_metagraph_summary(
         active_vec = [bool(getattr(n, "active", False)) for n in neurons]
         validator_permit = [bool(getattr(n, "validator_permit", False)) for n in neurons]
         last_update = [int(getattr(n, "last_update", 0)) for n in neurons]
+        incentives = [int(getattr(n, "incentive", 0)) for n in neurons]
+        emissions = [int(getattr(n, "emission", 0)) for n in neurons]
         uid_count = len(neurons)
         active_count = sum(1 for a in active_vec if a)
         last_step = int(getattr(mg, "last_step", 0))
@@ -118,6 +128,24 @@ def parse_metagraph_summary(
         if activity_cutoff > 0 and age >= int(activity_cutoff * 0.75) and age < activity_cutoff
     ]
 
+    permitted_validator_uids = [uid for uid, p in enumerate(validator_permit) if p]
+    permitted_validator_set = set(permitted_validator_uids)
+    stale_uid_set = set(stale_uids)
+    approaching_uid_set = set(approaching_cutoff_uids)
+
+    active_validator_uids = [
+        uid for uid in permitted_validator_uids if uid < len(active_vec) and active_vec[uid]
+    ]
+    active_validator_count = len(active_validator_uids)
+    validator_stale_uids = [uid for uid in permitted_validator_uids if uid in stale_uid_set]
+    validator_approaching_cutoff_uids = [
+        uid for uid in permitted_validator_uids if uid in approaching_uid_set
+    ]
+    miner_past_cutoff_uids = [uid for uid in stale_uids if uid not in permitted_validator_set]
+    non_zero_miner_incentive_uids = [
+        uid for uid, inc in enumerate(incentives) if uid not in permitted_validator_set and inc > 0
+    ]
+
     summary: dict[str, Any] = {
         "netuid": netuid,
         "lifecycle_state": state_val,
@@ -126,12 +154,21 @@ def parse_metagraph_summary(
         "active_uid_count": active_count,
         "active_vector": active_vec,
         "validator_permit": validator_permit,
+        "incentives": incentives,
+        "emissions": emissions,
+        "permitted_validator_uids": permitted_validator_uids,
+        "active_validator_uids": active_validator_uids,
+        "active_validator_count": active_validator_count,
         "last_update": last_update,
         "per_uid_update_age_blocks": per_uid_update_age,
         "activity_cutoff": activity_cutoff,
         "weights_rate_limit": weights_rate_limit,
         "stale_uids": stale_uids,
         "approaching_cutoff_uids": approaching_cutoff_uids,
+        "validator_stale_uids": validator_stale_uids,
+        "validator_approaching_cutoff_uids": validator_approaching_cutoff_uids,
+        "miner_past_cutoff_uids": miner_past_cutoff_uids,
+        "non_zero_miner_incentive_uids": non_zero_miner_incentive_uids,
         "non_zero_u16_weight_edges": _count_nonzero_weight_edges(weights_matrix),
         "tempo": tempo,
         "last_step": last_step,

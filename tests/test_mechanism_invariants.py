@@ -291,6 +291,11 @@ def test_p0_2_p0_3_p0_4_metagraph_dict_started_lifecycle_and_pre_epoch_diagnosti
         "num_uids": 4,
         "hotkeys": ["5A", "5B", "5C", "5D"],
         "active": [True, True, True, True],
+        "validator_permit": [True, False, False, False],
+        "incentives": [0, 64283, 1201, 50],
+        "emission": [147600824040, 144781847326, 2706305943, 112670632],
+        "last_update": [8751340, 8750010, 8750015, 8750020],
+        "activity_cutoff": 5000,
         "last_step": 8751300,
         "network_registered_at": 8750000,
         "tempo": 360,
@@ -298,10 +303,14 @@ def test_p0_2_p0_3_p0_4_metagraph_dict_started_lifecycle_and_pre_epoch_diagnosti
         "commit_reveal_weights_enabled": False,
     }
     weights_dict = {0: {1: 0.94, 2: 0.05, 3: 0.01}}
-    summary = parse_metagraph_summary(mg_active, bt.SubnetLifecycleState.STARTED, weights_dict, netuid=801)
+    summary = parse_metagraph_summary(
+        mg_active, bt.SubnetLifecycleState.STARTED, weights_dict, netuid=801, current_block=8751350
+    )
     assert summary["lifecycle_state"] == "started"
     assert summary["uid_count"] == 4
     assert summary["active_uid_count"] == 4
+    assert summary["active_validator_count"] == 1
+    assert summary["non_zero_miner_incentive_uids"] == [1, 2, 3]
     assert summary["non_zero_u16_weight_edges"] == 3
     assert summary["pre_first_epoch"] is False
 
@@ -312,9 +321,9 @@ def test_p0_2_p0_3_p0_4_metagraph_dict_started_lifecycle_and_pre_epoch_diagnosti
     assert verdict["ok"] is True
     assert verdict["subnet_is_active"] is True
 
-    # Fewer than 3 edges MUST fail default tightened 4/4/3 assertions
+    # Fewer than 3 edges MUST fail default tightened 4/1/3 assertions
     summary_2edges = parse_metagraph_summary(
-        mg_active, bt.SubnetLifecycleState.STARTED, {0: {1: 0.94, 2: 0.06}}, netuid=801
+        mg_active, bt.SubnetLifecycleState.STARTED, {0: {1: 0.94, 2: 0.06}}, netuid=801, current_block=8751350
     )
     verdict_2edges = evaluate_live_assertions(
         {"block_height": 8751350, "subnet_lock_cost_ttao": 1.0, "subnet": summary_2edges},
@@ -327,11 +336,15 @@ def test_p0_2_p0_3_p0_4_metagraph_dict_started_lifecycle_and_pre_epoch_diagnosti
     mg_pre = {
         **mg_active,
         "active": [False, False, False, False],
+        "validator_permit": [False, False, False, False],
+        "incentives": [0, 0, 0, 0],
         "last_step": 0,
         "network_registered_at": 8751350,
         "blocks_since_last_step": 5,
     }
-    summary_pre = parse_metagraph_summary(mg_pre, bt.SubnetLifecycleState.STARTED, weights_dict, netuid=801)
+    summary_pre = parse_metagraph_summary(
+        mg_pre, bt.SubnetLifecycleState.STARTED, weights_dict, netuid=801, current_block=8751355
+    )
     assert summary_pre["pre_first_epoch"] is True
     verdict_pre = evaluate_live_assertions(
         {"block_height": 8751355, "subnet_lock_cost_ttao": 1.0, "subnet": summary_pre},
@@ -691,13 +704,13 @@ def test_keepalive_live_uid_score_mapping_and_snapshot_schema(tmp_path: Path) ->
     )
     assert bad_post["ok"] is False
 
-    # P1-1: stale UIDs past activity_cutoff must trigger stale_alert and fail ok
+    # P1-1: Validator UID 0 past activity_cutoff must trigger stale_alert and fail ok
     stale_out = evaluate_keepalive_outcome(
         dry_run=True,
         mapping_ok=True,
         mapping_errors=[],
         weight_submission={"plan_ok": True},
-        summary={**base_summary, "stale_uids": [1, 2, 3]},
+        summary={**base_summary, "stale_uids": [0]},
         expected_uids=[1, 2, 3],
         expected_u16_weights=[65535, 1225, 51],
     )
@@ -877,14 +890,277 @@ def test_p1_1_keepalive_rejects_post_read_role_swap_or_inactive_role(monkeypatch
     )
     assert rc_extra_post == 1
 
-    rc_inactive_role = _run_stubbed_keepalive_main(
+    rc_inactive_validator = _run_stubbed_keepalive_main(
         monkeypatch,
         pre_hotkeys=["V", "H", "G", "A"],
         post_hotkeys=["V", "H", "G", "A"],
-        post_active=[True, False, True, True],
+        post_active=[False, True, True, True],
         plan_ok=True,
     )
-    assert rc_inactive_role == 1
+    assert rc_inactive_validator == 1
+
+
+def test_subtensor_post_cutoff_semantics_verifier_and_keepalive(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Subtensor run_epoch.rs regression tests: post-cutoff miners pass; validator/incentive failures fail."""
+    import scripts.keepalive_weights as kw
+    from scripts.verify_testnet_live import evaluate_live_assertions
+
+    weights_dict = {0: {1: 0.98, 2: 0.018, 3: 0.002}}
+    raw_weights = [(1, 65535), (2, 1225), (3, 51)]
+    cur_block = 8757700
+
+    def _make_summary(
+        *,
+        active: list[bool],
+        ages: list[int],
+        incentives: list[int],
+        validator_permit: list[bool] | None = None,
+    ) -> dict:
+        mg = {
+            "num_uids": 4,
+            "hotkeys": ["V", "H", "G", "A"],
+            "active": active,
+            "validator_permit": [True, False, False, False] if validator_permit is None else validator_permit,
+            "incentives": incentives,
+            "emission": [147600824040, 144781847326, 2706305943, 112670632],
+            "last_update": [cur_block - a for a in ages],
+            "activity_cutoff": 5000,
+            "weights_rate_limit": 100,
+            "tempo": 360,
+            "last_step": 8757512,
+            "network_registered_at": 8752192,
+            "blocks_since_last_step": 188,
+            "commit_reveal_weights_enabled": False,
+        }
+        return parse_metagraph_summary(
+            mg,
+            bt.SubnetLifecycleState.STARTED,
+            weights_dict,
+            netuid=801,
+            current_block=cur_block,
+            raw_uid0_weights=raw_weights,
+        )
+
+    # 1. Post-cutoff healthy Subtensor state: Validator UID 0 active, miners 1/2/3 past cutoff with live Yuma incentives
+    healthy_post = _make_summary(
+        active=[True, False, False, False],
+        ages=[12, 5500, 5496, 5491],
+        incentives=[0, 64283, 1201, 50],
+    )
+    assert healthy_post["active_uid_count"] == 1
+    assert healthy_post["active_validator_count"] == 1
+    assert healthy_post["validator_stale_uids"] == []
+    assert healthy_post["validator_approaching_cutoff_uids"] == []
+    assert healthy_post["miner_past_cutoff_uids"] == [1, 2, 3]
+    assert healthy_post["non_zero_miner_incentive_uids"] == [1, 2, 3]
+
+    v_healthy = evaluate_live_assertions(
+        {"block_height": cur_block, "subnet_lock_cost_ttao": 1.0, "subnet": healthy_post},
+        rpc_health_only=False,
+    )
+    assert v_healthy["ok"] is True
+    assert v_healthy["errors"] == []
+    assert v_healthy["warnings"] == []
+
+    k_healthy = kw.evaluate_keepalive_outcome(
+        dry_run=True,
+        mapping_ok=True,
+        mapping_errors=[],
+        weight_submission={"plan_ok": True},
+        summary=healthy_post,
+        expected_uids=[1, 2, 3],
+        expected_u16_weights=[65535, 1225, 51],
+    )
+    assert k_healthy["ok"] is True
+    assert k_healthy["stale_warning"] is False
+    assert k_healthy["stale_alert"] is False
+    assert k_healthy["miner_past_cutoff_uids"] == [1, 2, 3]
+    assert k_healthy["errors"] == []
+    assert k_healthy["warnings"] == []
+
+    # 2a. Validator UID 0 inactive MUST FAIL both verifier and keepalive
+    val_inactive = _make_summary(
+        active=[False, True, True, True],
+        ages=[12, 50, 50, 50],
+        incentives=[0, 64283, 1201, 50],
+    )
+    v_inact = evaluate_live_assertions(
+        {"block_height": cur_block, "subnet_lock_cost_ttao": 1.0, "subnet": val_inactive},
+        rpc_health_only=False,
+    )
+    assert v_inact["ok"] is False
+    assert any("active_validator_count" in e for e in v_inact["errors"])
+
+    k_inact = kw.evaluate_keepalive_outcome(
+        dry_run=True,
+        mapping_ok=True,
+        mapping_errors=[],
+        weight_submission={"plan_ok": True},
+        summary=val_inactive,
+        expected_uids=[1, 2, 3],
+        expected_u16_weights=[65535, 1225, 51],
+    )
+    assert k_inact["ok"] is False
+
+    # 2b. Validator UID 0 past activity_cutoff (age=5100) MUST FAIL both (stale_alert=True on keepalive)
+    val_stale = _make_summary(
+        active=[True, False, False, False],
+        ages=[5100, 5500, 5496, 5491],
+        incentives=[0, 64283, 1201, 50],
+    )
+    v_stale = evaluate_live_assertions(
+        {"block_height": cur_block, "subnet_lock_cost_ttao": 1.0, "subnet": val_stale},
+        rpc_health_only=False,
+    )
+    assert v_stale["ok"] is False
+    assert any("Permitted validator UIDs past activity_cutoff" in e for e in v_stale["errors"])
+
+    k_stale = kw.evaluate_keepalive_outcome(
+        dry_run=True,
+        mapping_ok=True,
+        mapping_errors=[],
+        weight_submission={"plan_ok": True},
+        summary=val_stale,
+        expected_uids=[1, 2, 3],
+        expected_u16_weights=[65535, 1225, 51],
+    )
+    assert k_stale["ok"] is False
+    assert k_stale["stale_alert"] is True
+    assert k_stale["stale_warning"] is True
+
+    # 3. Validator UID 0 approaching cutoff (age=4000) emits stale_warning=True, stale_alert=False
+    val_approaching = _make_summary(
+        active=[True, False, False, False],
+        ages=[4000, 5500, 5496, 5491],
+        incentives=[0, 64283, 1201, 50],
+    )
+    v_app = evaluate_live_assertions(
+        {"block_height": cur_block, "subnet_lock_cost_ttao": 1.0, "subnet": val_approaching},
+        rpc_health_only=False,
+    )
+    assert v_app["ok"] is True
+    assert len(v_app["warnings"]) == 1
+
+    k_app = kw.evaluate_keepalive_outcome(
+        dry_run=True,
+        mapping_ok=True,
+        mapping_errors=[],
+        weight_submission={"plan_ok": True},
+        summary=val_approaching,
+        expected_uids=[1, 2, 3],
+        expected_u16_weights=[65535, 1225, 51],
+    )
+    assert k_app["ok"] is True
+    assert k_app["stale_warning"] is True
+    assert k_app["stale_alert"] is False
+
+    # 4. Post-epoch broken miner incentives ([0, 0, 0, 0] or inverted [0, 50, 1201, 64283]) MUST FAIL
+    zero_inc = _make_summary(
+        active=[True, False, False, False],
+        ages=[12, 5500, 5496, 5491],
+        incentives=[0, 0, 0, 0],
+    )
+    v_zero = evaluate_live_assertions(
+        {"block_height": cur_block, "subnet_lock_cost_ttao": 1.0, "subnet": zero_inc},
+        rpc_health_only=False,
+    )
+    assert v_zero["ok"] is False
+    assert any("non_zero_miner_incentive_uids" in e for e in v_zero["errors"])
+
+    k_zero = kw.evaluate_keepalive_outcome(
+        dry_run=True,
+        mapping_ok=True,
+        mapping_errors=[],
+        weight_submission={"plan_ok": True},
+        summary=zero_inc,
+        expected_uids=[1, 2, 3],
+        expected_u16_weights=[65535, 1225, 51],
+    )
+    assert k_zero["ok"] is False
+
+    inverted_inc = _make_summary(
+        active=[True, False, False, False],
+        ages=[12, 5500, 5496, 5491],
+        incentives=[0, 50, 1201, 64283],
+    )
+    k_inv = kw.evaluate_keepalive_outcome(
+        dry_run=True,
+        mapping_ok=True,
+        mapping_errors=[],
+        weight_submission={"plan_ok": True},
+        summary=inverted_inc,
+        expected_uids=[1, 2, 3],
+        expected_u16_weights=[65535, 1225, 51],
+    )
+    assert k_inv["ok"] is False
+    assert any("Live Yuma miner incentive ordering violated" in e for e in k_inv["errors"])
+
+    # 5. run_keepalive() top-level JSON exposes explicit boolean stale_alert and miner_past_cutoff_uids
+    pub_hotkeys = {
+        "validator": "V",
+        "miner_honest": "H",
+        "miner_heuristic": "G",
+        "miner_adversary": "A",
+    }
+
+    class FakePostCutoffSubtensor:
+        def __init__(self, endpoint: str) -> None:
+            self.block = cur_block
+
+        def read(self, key: str, **kwargs):
+            if key == "metagraph":
+                return {
+                    "num_uids": 4,
+                    "hotkeys": ["V", "H", "G", "A"],
+                    "active": [True, False, False, False],
+                    "validator_permit": [True, False, False, False],
+                    "incentives": [0, 64283, 1201, 50],
+                    "emission": [147600824040, 144781847326, 2706305943, 112670632],
+                    "last_update": [cur_block - 12, cur_block - 5500, cur_block - 5496, cur_block - 5491],
+                    "activity_cutoff": 5000,
+                    "weights_rate_limit": 100,
+                    "tempo": 360,
+                    "last_step": 8757512,
+                    "network_registered_at": 8752192,
+                    "blocks_since_last_step": 188,
+                    "commit_reveal_weights_enabled": False,
+                }
+            if key == "subnet_state":
+                return bt.SubnetLifecycleState.STARTED
+            if key == "weights":
+                return weights_dict
+            raise KeyError(key)
+
+        def query(self, storage_key, params):
+            return raw_weights
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(kw, "load_public_wallet_addresses", lambda wd, wn: {"hotkeys_ss58": pub_hotkeys})
+    monkeypatch.setattr(kw.bt, "Wallet", lambda **kwargs: object())
+    monkeypatch.setattr(kw.bt, "Subtensor", FakePostCutoffSubtensor)
+    monkeypatch.setattr(
+        kw,
+        "submit_validator_weights",
+        lambda **kwargs: {
+            "executed": False,
+            "dry_run": True,
+            "netuid": 801,
+            "uids": [1, 2, 3],
+            "u16_weights": [65535, 1225, 51],
+            "plan_ok": True,
+            "success": True,
+            "violations": [],
+            "warnings": [],
+        },
+    )
+
+    out = kw.run_keepalive(netuid=801, dry_run=True)
+    assert out["ok"] is True
+    assert "stale_alert" in out and isinstance(out["stale_alert"], bool) and out["stale_alert"] is False
+    assert "stale_warning" in out and isinstance(out["stale_warning"], bool) and out["stale_warning"] is False
+    assert out["miner_past_cutoff_uids"] == [1, 2, 3]
 
 
 def test_p1_2_js_engine_rejects_truncated_and_mismatched_policy_profile() -> None:

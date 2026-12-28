@@ -102,7 +102,7 @@ uv pip install --python .venv/bin/python bittensor==11.3.17 pytest
 ### B. Operator-Only Wallet Commands (Requires Isolated Wallet Directory Outside Git)
 
 > Set `BT_WALLET_DIR` to an isolated `chmod 700` directory outside the repository.
-> **Scope of `scripts/keepalive_weights.py`**: Submitting `set_weights` signed by Validator UID `0` refreshes **Validator UID `0`'s** `LastUpdate` and on-chain `Weights[801, 0]` row, while auditing per-UID `LastUpdate` age vs `activity_cutoff` (`5,000` blocks) and `validator_permit`. It does **not** refresh `LastUpdate` for miner UIDs `1/2/3`, which Subtensor evaluates independently during epochs.
+> **Scope of `scripts/keepalive_weights.py` & Subtensor `activity_cutoff` Semantics**: Per Subtensor (`pallets/subtensor/src/epoch/run_epoch.rs`), `LastUpdate` only updates on `set_weights`/`commit_weights` (never on miner `serve_axon`). Submitting `set_weights` signed by Validator UID `0` via 12h keepalive keeps Validator UID `0` `active = true` (`validator_permit[0] = true`) and refreshes `Weights[801, 0]`; after `activity_cutoff` (`5,000` blocks ≈ `16.7h`), Subtensor marks miner UIDs `1/2/3` `active = false` while continuing to distribute live Yuma `incentives` (`64283 > 1201 > 50`) and `emission`.
 
 ```bash
 # Operator dry-run plan check (0 tTAO spent)
@@ -117,7 +117,7 @@ BT_WALLET_DIR=/path/to/isolated_wallets .venv/bin/python scripts/keepalive_weigh
 ## Live Bittensor Testnet Deployment & On-Chain Verification (**NetUID `801`**)
 
 - **Network**: Public Bittensor Testnet (`wss://test.finney.opentensor.ai:443`)
-- **Live Testnet NetUID**: **`801`** (`SubnetLifecycleState.STARTED`, `uid_count = 4`, `active_uid_count = 4`, `non_zero_u16_weight_edges = 3`, `raw_uid0_weights = [(1, 65535), (2, 1225), (3, 51)]`)
+- **Live Testnet NetUID**: **`801`** (`SubnetLifecycleState.STARTED`, `uid_count = 4`, `non_zero_u16_weight_edges = 3`, `raw_uid0_weights = [(1, 65535), (2, 1225), (3, 51)]`, live Yuma miner `incentives = [0, 64283, 1201, 50]`). `verify_testnet_live.py --netuid 801` verifies `uid_count >= 4`, active permitted Validator UID `0` (`active_uid_count >= 1`, `active_validator_count >= 1`), `3` non-zero `u16` weight edges, and `3` live Yuma miner incentives (`64283 > 1201 > 50`): the initial first-epoch deployment snapshot had `active_uid_count = 4`, and after Subtensor's `activity_cutoff` (`5,000` blocks ≈ `16.7h`), `LastUpdate` updates only on `set_weights` (`run_epoch.rs`), so Validator UID `0` stays `active = true` via 12h keepalive while miners UID `1/2/3` continue receiving live Yuma incentives and emissions.
 - **Live Zero-Backend Demo Studio**: `https://jim-wu-coder.github.io/axiomguard-subnet/`
 - **Public Testnet SS58 Addresses** *(single operator coldkey; private keys strictly isolated outside this repository)*:
   - Owner Coldkey: `5F9b3YrqCzRMyfJ8u5mJhNvc2ohbcNsDBMsqTCoPrPyhEfMJ`

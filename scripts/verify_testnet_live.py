@@ -5,15 +5,27 @@ Two modes:
 1. --rpc-health-only:
    Connects live read-only to wss://test.finney.opentensor.ai:443 and asserts
    positive block height, finite lock_cost, and open subnet slots.
-2. --netuid <N> (defaults tightened to --min-uids 4 --min-active 4 --min-edges 3):
+2. --netuid <N> (defaults: --min-uids 4 --min-active 1 --min-edges 3):
    Connects live read-only to wss://test.finney.opentensor.ai:443 and asserts:
    - netuid > 0
    - subnet_is_active == True (Bittensor v11 SubnetLifecycleState.STARTED / 'started')
    - uid_count >= min_uids (default 4)
-   - active_uid_count >= min_active (default 4)
+   - active_uid_count >= min_active (default 1)
    - non_zero_u16_weight_edges >= min_edges (default 3)
-   Explicitly reports last_step, pre_first_epoch, per-UID LastUpdate ages,
-   activity_cutoff, and validator_permit without overclaiming post-cutoff continuity.
+   - Post-epoch (pre_first_epoch == False):
+     - active_validator_count >= 1 (at least 1 active permitted validator)
+     - validator_stale_uids == [] (no permitted validator past activity_cutoff)
+     - len(non_zero_miner_incentive_uids) >= min_edges (when incentives are present)
+
+Subtensor Yuma Activity-Cutoff Semantics (`pallets/subtensor/src/epoch/run_epoch.rs`):
+- `LastUpdate` only updates on `set_weights`/`commit_weights` (never on `serve_axon`),
+  and miners do not submit weights.
+- Once miners cross `activity_cutoff` (5,000 blocks, ~16.67h post-registration),
+  Subtensor naturally marks `active[miner] = False` while keeping active validators
+  `active[validator] = True`.
+- In `run_epoch.rs`, `inactive` ONLY masks validator `active_stake`; miners continue
+  receiving live Yuma `incentives` and `emission` as long as a permitted validator
+  stays active. `miner_past_cutoff_uids` is reported transparently in `snapshot`.
 """
 
 from __future__ import annotations
@@ -40,7 +52,7 @@ def evaluate_live_assertions(
     *,
     rpc_health_only: bool,
     min_uids: int = 4,
-    min_active: int = 4,
+    min_active: int = 1,
     min_edges: int = 3,
 ) -> dict[str, Any]:
     errors: list[str] = []
@@ -72,16 +84,77 @@ def evaluate_live_assertions(
         if edges < min_edges:
             errors.append(f"non_zero_u16_weight_edges < {min_edges} (got {edges})")
 
+        active_vec = list(sub.get("active_vector") or [])
+        val_permits = list(sub.get("validator_permit") or [])
+        if "permitted_validator_uids" in sub:
+            permitted_validators = list(sub.get("permitted_validator_uids") or [])
+        else:
+            permitted_validators = [uid for uid, p in enumerate(val_permits) if p]
+        permitted_set = set(permitted_validators)
+
+        if "active_validator_count" in sub:
+            active_validator_count = int(sub.get("active_validator_count", 0))
+        else:
+            active_validator_count = sum(
+                1 for uid in permitted_validators if uid < len(active_vec) and bool(active_vec[uid])
+            )
+
+        if "validator_stale_uids" in sub:
+            validator_stale_uids = list(sub.get("validator_stale_uids") or [])
+        else:
+            validator_stale_uids = [
+                uid for uid in (sub.get("stale_uids") or []) if uid in permitted_set
+            ]
+
+        if "validator_approaching_cutoff_uids" in sub:
+            validator_approaching_uids = list(sub.get("validator_approaching_cutoff_uids") or [])
+        else:
+            validator_approaching_uids = [
+                uid for uid in (sub.get("approaching_cutoff_uids") or []) if uid in permitted_set
+            ]
+
         if sub.get("pre_first_epoch"):
             warnings.append(
                 f"pre_first_epoch=True (last_step={sub.get('last_step')}, "
                 f"network_registered_at={sub.get('network_registered_at')}): "
                 "validator_permit and live Yuma epoch payouts are not yet evaluated."
             )
-        stale_uids = sub.get("stale_uids") or []
-        if stale_uids:
+        else:
+            if active_validator_count < 1:
+                errors.append(
+                    f"active_validator_count < 1 (got {active_validator_count}; "
+                    f"permitted_validator_uids={permitted_validators}, active_vector={active_vec})"
+                )
+            if validator_stale_uids:
+                errors.append(
+                    f"Permitted validator UIDs past activity_cutoff ({sub.get('activity_cutoff')} blocks): "
+                    f"{validator_stale_uids}"
+                )
+            incentives = list(sub.get("incentives") or [])
+            if incentives:
+                if "non_zero_miner_incentive_uids" in sub:
+                    non_zero_miner_inc = list(sub.get("non_zero_miner_incentive_uids") or [])
+                else:
+                    non_zero_miner_inc = [
+                        uid
+                        for uid, inc in enumerate(incentives)
+                        if uid not in permitted_set and int(inc) > 0
+                    ]
+                if len(non_zero_miner_inc) < min_edges:
+                    errors.append(
+                        f"non_zero_miner_incentive_uids < {min_edges} "
+                        f"(got {len(non_zero_miner_inc)}: {non_zero_miner_inc}, incentives={incentives})"
+                    )
+
+        if validator_approaching_uids:
             warnings.append(
-                f"UIDs past activity_cutoff ({sub.get('activity_cutoff')} blocks): {stale_uids}"
+                f"Permitted validator UIDs approaching activity_cutoff ({sub.get('activity_cutoff')} blocks): "
+                f"{validator_approaching_uids}"
+            )
+        if validator_stale_uids:
+            warnings.append(
+                f"Permitted validator UIDs past activity_cutoff ({sub.get('activity_cutoff')} blocks): "
+                f"{validator_stale_uids}"
             )
 
     return {
@@ -105,7 +178,7 @@ def main() -> int:
     parser.add_argument("--rpc-health-only", action="store_true", help="Read-only RPC health check.")
     parser.add_argument("--netuid", type=int, default=None, help="Deployed Testnet NetUID to verify.")
     parser.add_argument("--min-uids", type=int, default=4, help="Minimum registered UIDs (default 4).")
-    parser.add_argument("--min-active", type=int, default=4, help="Minimum active UIDs (default 4).")
+    parser.add_argument("--min-active", type=int, default=1, help="Minimum active UIDs (default 1).")
     parser.add_argument("--min-edges", type=int, default=3, help="Minimum non-zero u16 weight edges (default 3).")
     parser.add_argument("--coldkey-ss58", default=None, help="Optional public coldkey SS58 to check balance.")
     args = parser.parse_args()
